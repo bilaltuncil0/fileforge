@@ -1,0 +1,126 @@
+"""CLI entegrasyon testleri.
+
+Dış motor gerektiren testler, motor kurulu değilse atlanır (skip).
+"""
+
+from __future__ import annotations
+
+import shutil
+import zipfile
+from pathlib import Path
+
+import pytest
+from PIL import Image
+from typer.testing import CliRunner
+
+from fileforge.core.detection import detect_format
+from fileforge.interfaces.cli import app
+
+runner = CliRunner()
+
+
+def _make_png(path: Path) -> Path:
+    Image.new("RGB", (10, 10), (0, 120, 220)).save(path, "PNG")
+    return path
+
+
+def _make_pdf(path: Path) -> Path:
+    Image.new("RGB", (40, 40), (255, 255, 255)).save(path, "PDF")
+    return path
+
+
+def _make_docx(path: Path) -> Path:
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" '
+        'ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/word/document.xml" ContentType="application/'
+        'vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        "</Types>"
+    )
+    rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+        'relationships/officeDocument" Target="word/document.xml"/>'
+        "</Relationships>"
+    )
+    document = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        "<w:body><w:p><w:r><w:t>FileForge test belgesi</w:t></w:r></w:p></w:body>"
+        "</w:document>"
+    )
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("[Content_Types].xml", content_types)
+        archive.writestr("_rels/.rels", rels)
+        archive.writestr("word/document.xml", document)
+    return path
+
+
+def test_doctor_lists_all_engines() -> None:
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 0
+    for engine in ("pillow", "libreoffice", "poppler"):
+        assert engine in result.output
+    assert "kurulu" in result.output
+
+
+def test_formats_lists_fidelity() -> None:
+    result = runner.invoke(app, ["formats"])
+    assert result.exit_code == 0
+    assert "FIDELITY" in result.output
+    assert "loss" in result.output
+    assert "png" in result.output and "pdf" in result.output
+    assert "Toplam" in result.output
+
+
+def test_convert_single_png_to_jpg(tmp_path: Path) -> None:
+    source = _make_png(tmp_path / "kaynak.png")
+    destination = tmp_path / "cikti.jpg"
+    result = runner.invoke(app, ["convert", str(source), "--to", "jpg", "-o", str(destination)])
+    assert result.exit_code == 0, result.output
+    assert destination.is_file()
+    assert detect_format(destination).format == "jpg"
+    assert "fidelity=lossy" in result.output
+
+
+def test_convert_directory(tmp_path: Path) -> None:
+    source_dir = tmp_path / "girdi"
+    source_dir.mkdir()
+    _make_png(source_dir / "bir.png")
+    _make_png(source_dir / "iki.png")
+    out_dir = tmp_path / "cikti"
+    result = runner.invoke(app, ["convert", str(source_dir), "--to", "jpg", "-o", str(out_dir)])
+    assert result.exit_code == 0, result.output
+    assert sorted(p.name for p in out_dir.iterdir()) == ["bir.jpg", "iki.jpg"]
+
+
+@pytest.mark.skipif(
+    shutil.which("pdftoppm") is None or shutil.which("pdftotext") is None,
+    reason="Poppler kurulu değil",
+)
+def test_convert_pdf_to_png_and_txt(tmp_path: Path) -> None:
+    pdf = _make_pdf(tmp_path / "gomulu.pdf")
+
+    png_out = tmp_path / "sayfa.png"
+    result = runner.invoke(app, ["convert", str(pdf), "--to", "png", "-o", str(png_out)])
+    assert result.exit_code == 0, result.output
+    assert detect_format(png_out).format == "png"
+
+    txt_out = tmp_path / "metin.txt"
+    result = runner.invoke(app, ["convert", str(pdf), "--to", "txt", "-o", str(txt_out)])
+    assert result.exit_code == 0, result.output
+    assert txt_out.is_file()
+
+
+@pytest.mark.skipif(shutil.which("soffice") is None, reason="LibreOffice kurulu değil")
+def test_convert_docx_to_pdf(tmp_path: Path) -> None:
+    docx = _make_docx(tmp_path / "rapor.docx")
+    output = tmp_path / "rapor.pdf"
+    result = runner.invoke(app, ["convert", str(docx), "--to", "pdf", "-o", str(output)])
+    assert result.exit_code == 0, result.output
+    assert detect_format(output).format == "pdf"
+    assert output.read_bytes().startswith(b"%PDF")
