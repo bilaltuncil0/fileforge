@@ -1,7 +1,8 @@
-"""Poppler adaptörü: PDF -> PNG (pdftoppm) ve PDF -> TXT (pdftotext)."""
+"""Poppler adaptörü: PDF -> PNG (tek/çok sayfa) ve PDF -> TXT."""
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 
@@ -11,6 +12,11 @@ from fileforge.runtime.runner import run
 
 _TIMEOUT_SECONDS = 120.0
 _RENDER_DPI = "150"
+
+
+def _page_number(path: Path) -> int:
+    match = re.search(r"(\d+)$", path.stem)
+    return int(match.group(1)) if match else 0
 
 
 class PopplerPdfAdapter:
@@ -35,6 +41,8 @@ class PopplerPdfAdapter:
         destination: Path,
         source_format: str,
         target_format: str,
+        *,
+        first_page_only: bool = False,
     ) -> ConversionOutcome:
         if source_format != "pdf":
             raise ConversionError(f"Poppler adaptörü yalnızca PDF girdi alır: {source_format}")
@@ -55,26 +63,42 @@ class PopplerPdfAdapter:
             return ConversionOutcome(produced=destination, message="pdftotext ile düz metin")
 
         if target_format == "png":
-            prefix = destination.parent / "pdfpage"
-            run(
-                [
-                    "pdftoppm",
-                    "-png",
-                    "-r",
-                    _RENDER_DPI,
-                    "-singlefile",
-                    str(source),
-                    str(prefix),
-                ],
-                timeout=_TIMEOUT_SECONDS,
-            )
-            produced = prefix.with_suffix(".png")
-            if not produced.is_file():
-                raise ConversionError("pdftoppm PNG çıktısı üretmedi")
-            shutil.move(str(produced), str(destination))
-            return ConversionOutcome(
-                produced=destination,
-                message=f"pdftoppm @ {_RENDER_DPI} DPI; çok sayfalı PDF'te ilk sayfa",
-            )
+            return self._pdf_to_png(source, destination, first_page_only=first_page_only)
 
         raise ConversionError(f"Poppler hedef formatı desteklemiyor: {target_format}")
+
+    def _pdf_to_png(
+        self, source: Path, destination: Path, *, first_page_only: bool
+    ) -> ConversionOutcome:
+        render_dir = destination.parent / f"{destination.stem}_pages"
+        render_dir.mkdir(parents=True, exist_ok=True)
+        prefix = render_dir / "page"
+
+        command = ["pdftoppm", "-png", "-r", _RENDER_DPI]
+        if first_page_only:
+            command.append("-singlefile")
+        command.extend([str(source), str(prefix)])
+        run(command, timeout=_TIMEOUT_SECONDS)
+
+        generated = sorted(render_dir.glob("page*.png"), key=_page_number)
+        if not generated:
+            raise ConversionError("pdftoppm PNG çıktısı üretmedi")
+
+        if first_page_only or len(generated) == 1:
+            shutil.move(str(generated[0]), str(destination))
+            return ConversionOutcome(
+                produced=destination,
+                message=f"pdftoppm @ {_RENDER_DPI} DPI; tek PNG",
+            )
+
+        normalized: list[Path] = []
+        for index, page in enumerate(generated, start=1):
+            target = render_dir / f"page-{index:03d}.png"
+            page.rename(target)
+            normalized.append(target)
+
+        return ConversionOutcome(
+            produced=normalized[0],
+            extra_outputs=tuple(normalized[1:]),
+            message=f"pdftoppm @ {_RENDER_DPI} DPI; {len(normalized)} sayfa",
+        )

@@ -14,7 +14,20 @@ from fileforge.core.exceptions import ConversionError
 from fileforge.core.models import ConversionOutcome, ConversionPair, Fidelity
 from fileforge.runtime.runner import run
 
-OFFICE_FORMATS = ("doc", "docx", "odt", "rtf", "xls", "xlsx", "ods", "ppt", "pptx", "odp", "txt")
+OFFICE_FORMATS = (
+    "doc",
+    "docx",
+    "odt",
+    "rtf",
+    "xls",
+    "xlsx",
+    "ods",
+    "ppt",
+    "pptx",
+    "odp",
+    "txt",
+    "html",
+)
 
 _TIMEOUT_SECONDS = 180.0
 
@@ -43,6 +56,8 @@ class LibreOfficeAdapter(BinaryEngineMixin):
         destination: Path,
         source_format: str,
         target_format: str,
+        *,
+        first_page_only: bool = False,
     ) -> ConversionOutcome:
         if target_format != "pdf":
             raise ConversionError(f"LibreOffice adaptörü yalnızca PDF üretir: {target_format}")

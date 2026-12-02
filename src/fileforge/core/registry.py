@@ -57,8 +57,10 @@ class AdapterRegistry:
 
 
 def build_default_registry() -> AdapterRegistry:
-    """Faz 1 eklentileri: LibreOffice, Pillow ve Poppler."""
+    """Faz 2 eklentileri: Pillow, LibreOffice, Poppler, FFmpeg ve Pandoc."""
+    from fileforge.adapters.ffmpeg_media import FFmpegMediaAdapter
     from fileforge.adapters.libreoffice import LibreOfficeAdapter
+    from fileforge.adapters.pandoc_doc import PandocDocAdapter
     from fileforge.adapters.pillow_img import PillowImageAdapter
     from fileforge.adapters.poppler_pdf import PopplerPdfAdapter
 
@@ -67,5 +69,7 @@ def build_default_registry() -> AdapterRegistry:
             PillowImageAdapter(),
             LibreOfficeAdapter(),
             PopplerPdfAdapter(),
+            FFmpegMediaAdapter(),
+            PandocDocAdapter(),
         ]
     )

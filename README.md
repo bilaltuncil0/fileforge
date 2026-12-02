@@ -2,17 +2,20 @@
 
 [![CI](https://github.com/bilaltuncil0/fileforge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bilaltuncil0/fileforge/actions/workflows/ci.yml)
 
-Yerel, güvenli, eklenti tabanlı evrensel dosya dönüştürücü (**v0.1.0 / Faz 1**).
+Yerel, güvenli, eklenti tabanlı evrensel dosya dönüştürücü (**v0.2.0 / Faz 2**).
 
-FileForge, kırılgan dosya ayrıştırıcılarını sıfırdan yazmak yerine kanıtlanmış sistem araçlarını (**Pillow**, **Poppler**, **LibreOffice**) tip güvenli bir çekirdek ve izole bir çalıştırma katmanı arkasında orkestre eder.
+FileForge, kırılgan dosya ayrıştırıcılarını sıfırdan yazmak yerine kanıtlanmış sistem araçlarını (**Pillow**, **Poppler**, **LibreOffice**, **FFmpeg**, **Pandoc**) tip güvenli bir çekirdek ve izole bir çalıştırma katmanı arkasında orkestre eder.
 
 ## Öne Çıkan Özellikler
 
-- **İçerik Tabanlı Format Algılama:** Yalnızca dosya uzantısına güvenmez; magic bytes (`filetype`), ZIP tabanlı OOXML/ODF konteyner incelemesi ve UTF-8 metin analizi uygular.
-- **Güvenli Çalıştırma ve İzolasyon:** Tüm dış komutlar `shell=False` ve zaman aşımı (`timeout`) korumasıyla çalışır; her dönüşüm işi izole bir geçici dizinde (`JobSandbox`) yürütülür ve işlem sonunda temizlenir.
-- **LibreOffice Profil İzolasyonu:** `soffice --headless` çağrıları eşzamanlı kilitlenmeleri önlemek için her iş için benzersiz `-env:UserInstallation` dizini kullanır.
-- **Dayanıklı Eklenti Kaydı:** Kurulu olmayan bir sistem motoru uygulamayı çökertmez; yalnızca ilgili dönüşüm rotaları devre dışı kalır ve `fileforge doctor` kurulum önerisi sunar.
-- **Şeffaf Kalite (Fidelity) Raporlaması:** Her rota dönüşüm adımının beklenen kayıp düzeyini (`lossless`, `high`, `lossy`, `best-effort`) açıkça belirtir.
+- **BFS Zincirleme Dönüşüm:** Doğrudan rota yoksa en kısa adımlı grafik yolu otomatik bulunur (örn. `docx -> pdf -> png`, `xlsx -> pdf -> png`, `md -> html -> pdf`). Eşit uzunlukta en yüksek fidelity'li rota seçilir; döngüler engellenir. Zincirin fidelity'si **en zayıf halkaya** eşittir.
+- **Çok Sayfalı PDF → PNG:** Tüm sayfalar `page-001.png`, `page-002.png` … olarak üretilir. Tek sayfalı PDF'lerde tek dosya döner (geriye uyumlu). Çıktı dizini, otomatik ZIP (`-o çıktı.zip`) veya `--first-page-only` desteklenir.
+- **Yeni Motorlar:** **FFmpeg** (video/ses dönüşümü, videodan ses/GIF çıkarma) ve **Pandoc** (`md`, `html`, `rst`, `epub`, `docx`, `odt` arası; TeX Live gerektiren doğrudan PDF yok — `md -> pdf` BFS ile `md -> html -> pdf` olur).
+- **Yerel Web Arayüzü:** `fileforge web` ile `127.0.0.1:8765` üzerinde sürükle-bırak arayüz. Saf FastAPI + gömülü HTML/CSS/Vanilla JS; Node.js veya derleme adımı yok.
+- **İçerik Tabanlı Format Algılama:** Magic bytes (`filetype`), ZIP tabanlı OOXML/ODF/EPUB konteyner incelemesi ve UTF-8 metin koklaması.
+- **Güvenli Çalıştırma ve İzolasyon:** Tüm dış komutlar `shell=False` + zaman aşımı ile çalışır; her dönüşüm işi (ara dosyalar dahil) `JobSandbox` içinde yürür ve hata olsa bile temizlenir.
+- **LibreOffice Profil İzolasyonu:** `soffice --headless` çağrılarında her iş için benzersiz `-env:UserInstallation` dizini kullanılır.
+- **Dayanıklı Eklenti Kaydı:** Kurulu olmayan bir motor uygulamayı çökertmez; `fileforge doctor` eksik motorları ve kurulum komutlarını listeler.
 
 ## Mimari
 
@@ -20,90 +23,128 @@ Proje **Hexagonal / Clean Architecture** yaklaşımını izler:
 
 ```text
 src/fileforge/
-├── core/         # Bağımsız alan çekirdeği: Pydantic v2 modelleri, algılama, kayıt, yönlendirme, hatalar
-├── runtime/      # İzole geçici çalışma alanı (JobSandbox) ve güvenli subprocess runner (shell=False)
-├── adapters/     # ConverterAdapter eklentileri: Pillow (görüntü), Poppler (PDF->PNG/TXT), LibreOffice (Ofis->PDF)
-└── interfaces/   # Typer tabanlı CLI (doctor, formats, convert)
+├── core/         # Modeller, algılama, kayıt, BFS router, ConversionService, hatalar
+├── runtime/      # JobSandbox ve güvenli subprocess runner (shell=False)
+├── adapters/     # Pillow, Poppler, LibreOffice, FFmpeg, Pandoc eklentileri
+└── interfaces/   # Typer CLI (doctor, formats, convert, web) + FastAPI Web UI
 ```
 
 ## Gereksinimler ve Kurulum
 
 - **Python:** 3.12 veya üzeri
 - **İsteğe bağlı sistem motorları (Linux / Debian-Ubuntu):**
-  - `poppler-utils` (`pdftoppm`, `pdftotext`): PDF → PNG ve PDF → TXT dönüşümleri için
-  - `libreoffice` (`soffice`): Ofis belgeleri (`doc`, `docx`, `odt`, `rtf`, `xls`, `xlsx`, `ods`, `ppt`, `pptx`, `odp`, `txt`) → PDF dönüşümleri için
-  - `libmagic1`: Sistem MIME kütüphanesi (CI ve sistem uyumluluğu için önerilir)
+  - `poppler-utils` (`pdftoppm`, `pdftotext`): PDF → PNG/TXT
+  - `libreoffice` (`soffice`): Ofis/HTML → PDF
+  - `ffmpeg`: video/ses dönüşümleri
+  - `pandoc`: hafif belge formatları arası dönüşüm
+  - `libmagic1`: sistem MIME kütüphanesi (önerilir)
 
-> **Not:** Pillow tabanlı raster görüntü dönüşümleri (`png`, `jpg`, `webp`, `bmp`, `tiff` ↔ görüntü / `pdf`) ek sistem motoru gerektirmez.
+> **Not:** Pillow tabanlı raster dönüşümleri (`png`, `jpg`, `webp`, `bmp`, `tiff`, `pdf`) ek sistem motoru gerektirmez.
 
 ```bash
-# Sistem motorlarını kurun (ihtiyaca göre)
 sudo apt-get update
-sudo apt-get install -y libmagic1 poppler-utils libreoffice
+sudo apt-get install -y libmagic1 poppler-utils libreoffice ffmpeg pandoc
 
-# Sanal ortam oluşturun ve projeyi geliştirme bağımlılıklarıyla kurun
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 ```
 
+Sistemde `uv` varsa `uv venv` ve `uv pip install -e ".[dev]"` de kullanılabilir.
+
 ## CLI Kullanımı
 
-### 1. Sistem Motorlarını Denetleme (`doctor`)
+### `doctor` — Motor durumu
 
 ```bash
 fileforge doctor
 ```
 
-Kurulu ve eksik eklenti motorlarını, durumlarını ve eksik olanlar için kurulum komutlarını listeler.
+Kurulu/eksik motorları ve eksikler için `sudo apt install ...` ipuçlarını gösterir.
 
-### 2. Desteklenen Formatları ve Fidelity Etiketlerini Listeleme (`formats`)
+### `formats` — Doğrudan ve zincirleme rotalar
 
 ```bash
 fileforge formats
 ```
 
-Tüm doğrudan dönüşüm çiftlerini (`KAYNAK`, `HEDEF`, `FIDELITY`, `MOTOR`, `DURUM`) tablo halinde gösterir.
+Doğrudan dönüşüm çiftlerini (`KAYNAK`, `HEDEF`, `FIDELITY`, `MOTOR`, `DURUM`) ve BFS ile bulunan çok adımlı rotaları (`ZINCIR`, örn. `docx -> pdf -> png`) listeler.
 
-### 3. Dosya veya Klasör Dönüştürme (`convert`)
+### `convert` — Dosya veya klasör
 
 ```bash
-# Tek dosya dönüştürme (varsayılan çıktı: aynı dizinde yeni uzantıyla)
+# Doğrudan
 fileforge convert gorsel.png --to jpg
 
-# Belirli bir çıktı yolu veya klasörü verme
-fileforge convert rapor.docx --to pdf -o cikti/rapor.pdf
-fileforge convert sunum.pdf --to png -o cikti/
+# Zincirleme: docx -> pdf -> png
+fileforge convert rapor.docx --to png -o cikti/rapor.png
 
-# Klasördeki tüm desteklenen dosyaları toplu dönüştürme
+# Çok sayfalı PDF: tüm sayfalar ayrı PNG
+fileforge convert sunum.pdf --to png -o sayfalar/
+
+# Çok sayfalı PDF: tek ZIP arşivi
+fileforge convert sunum.pdf --to png -o sunum.zip
+fileforge convert sunum.pdf --to png --zip
+
+# Yalnızca ilk sayfa
+fileforge convert sunum.pdf --to png --first-page-only -o ilk.png
+
+# Klasördeki tüm dosyalar
 fileforge convert belgeler/ --to pdf -o cikti/
 ```
 
-Sürüm bilgisi için `fileforge --version` (veya `-V`) kullanılabilir.
+### `web` — Yerel arayüz
 
-## Fidelity Etiketleri Ne Anlama Gelir?
+```bash
+fileforge web                 # http://127.0.0.1:8765
+fileforge web --port 9000
+```
 
-`fidelity` etiketi (`lossless`, `high`, `lossy`, `best-effort`), kaynak dosyanın mevcut kalitesini değil, **bu dönüşüm adımının uyguladığı ek kalite/bütünlük kaybını** ifade eder:
+Arayüz dosyayı sürükle-bırak ile alır, gerçek formatı inceler, ulaşılabilir hedefleri
+rota zinciri ve fidelity etiketiyle gösterir; çok sayfalı çıktıları otomatik ZIP olarak indirir.
 
-- `lossless`: Dönüşüm adımı ek sıkıştırma veya görsel veri kaybı eklemez (örn. `jpg` → `png`, `png` → `tiff`). Kaynak zaten kayıplıysa önceki kayıp geri gelmez, ancak bu adım yeni kayıp eklemez.
-- `high`: Yapısal veya görsel bütünlük yüksek düzeyde korunur (örn. `docx` → `pdf`, `pdf` → `png`, raster → `pdf`).
-- `lossy`: Hedef format veya işlem adımı veriyi yeniden kayıplı sıkıştırır ya da biçimlendirmeyi düşürür (örn. `png` → `jpg`, `png` → `webp`, `pdf` → `txt`).
-- `best-effort`: Kaynak formatın mizanpaj/sayfa yapısı hedefe tahmini olarak aktarılır (örn. `txt` → `pdf`).
+#### Web API
 
-## Bilinen Sınırlamalar (v0.1.0)
+| Uç | Açıklama |
+| --- | --- |
+| `GET /` | Tek sayfa Türkçe arayüz |
+| `GET /api/doctor` | Motor durumları |
+| `POST /api/inspect` (`file`) | Gerçek format, hedefler, BFS zinciri ve fidelity |
+| `POST /api/convert` (`file`, `to`, `first_page_only`) | Dönüştürür; tek dosya veya ZIP döndürür |
 
-- **Çok sayfalı PDF → PNG:** `PopplerPdfAdapter`, `pdftoppm -singlefile` kullandığından çok sayfalı PDF belgelerinde yalnızca **ilk sayfa** PNG olarak üretilir (150 DPI).
-- **Çok kareli raster görüntüler:** Çok sayfalı TIFF veya animasyonlu görüntülerde `PillowImageAdapter` yalnızca ilk kareyi dönüştürür.
-- **Görüntü → PDF:** Raster görüntüler tek sayfalık PDF içine gömülür; OCR ile metin katmanı eklenmez.
-- **Doğrudan rotalar (Faz 1):** Yalnızca tek adımlı doğrudan dönüşümler desteklenir; çok adımlı zincirleme yönlendirme (örn. `docx` → `pdf` → `png`) Faz 2 kapsamındadır.
+Güvenlik: varsayılan host `127.0.0.1`, CORS kapalı, dosya adı temizleme (`Path(name).name`),
+yükleme sınırı `FILEFORGE_MAX_UPLOAD_MB` (varsayılan **100 MB**), geçici dizinler
+`BackgroundTasks` ile silinir.
+
+## Fidelity Etiketleri ve Zincir Kuralı
+
+- `lossless`: Bu adım ek kayıp eklemez.
+- `high`: Yapısal/görsel bütünlük büyük ölçüde korunur.
+- `lossy`: Hedef format veya işlem yeniden kayıplı sıkıştırma/biçim düşürme uygular.
+- `best-effort`: Mizanpaj/sayfa yapısı tahmini aktarılır.
+
+Zincirleme rotada toplam etiket, zincirdeki **en zayıf halkadır**
+(`lossless > high > lossy > best-effort`). Örn. `docx -> pdf -> png` = `high`;
+`pdf -> png -> jpg` = `lossy`.
+
+## Bilinen Sınırlamalar (v0.2.0)
+
+- Çok kareli TIFF veya animasyonlu raster görüntülerde Pillow adaptörü ilk kareyi dönüştürür.
+- Görüntü → PDF tek sayfalıktır; OCR ile metin katmanı eklenmez.
+- Pandoc adaptörü TeX Live gerektiren doğrudan PDF hedefi sunmaz (BFS + LibreOffice kullanılır).
+- FFmpeg dönüşümleri yeniden kodlama yapar (akış kopyalama yok); büyük videolarda süre uzayabilir.
+- Zincirdeki ara adımlar tek dosya üretmelidir; ara adımda çok sayfalı çıktı desteklenmez.
 
 ## Geliştirme ve Testler
 
 ```bash
 .venv/bin/ruff check .
+.venv/bin/ruff format --check .
 .venv/bin/pytest -v -rs
 ```
 
-Kurulu olmayan dış motorlara (`poppler`, `libreoffice`) bağlı entegrasyon testleri ilgili araç `PATH` üzerinde yoksa otomatik olarak atlanır (`skip`).
+Kurulu olmayan dış motorlara (`poppler`, `libreoffice`, `ffmpeg`, `pandoc`) bağlı testler
+ilgili araç `PATH` üzerinde yoksa otomatik olarak atlanır (`skip`). CI ortamında
+poppler, FFmpeg ve Pandoc kurulur.
 
 ## Lisans
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fileforge"
-version = "0.1.0"
+version = "0.2.0"
 description = "Yerel, güvenli, eklenti tabanlı evrensel dosya dönüştürücü"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -24,12 +24,16 @@ dependencies = [
     "pydantic>=2.6",
     "pillow>=10.2",
     "filetype>=1.2",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "python-multipart>=0.0.9",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
     "ruff>=0.4",
+    "httpx>=0.27",
 ]
 
 [project.scripts]
@@ -39,7 +43,7 @@ fileforge = "fileforge.interfaces.cli:app"
 where = ["src"]
 
 [tool.setuptools.package-data]
-fileforge = ["py.typed"]
+fileforge = ["py.typed", "interfaces/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

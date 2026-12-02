@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>FileForge — Yerel Dosya Dönüştürücü</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="hero">
+      <div>
+        <p class="eyebrow">Yerel · Güvenli · Eklenti tabanlı</p>
+        <h1>FileForge</h1>
+        <p class="lede">
+          Dosyayı bırakın, gerçek formatı algılansın ve doğrudan ya da zincirleme
+          rota ile dönüştürün. Dosyalar cihazınızdan ayrılmaz.
+        </p>
+      </div>
+      <span class="version" id="version-badge">v—</span>
+    </header>
+
+    <section class="engines" aria-label="Motor durumları">
+      <h2>Motorlar</h2>
+      <div class="engine-chips" id="engine-chips">
+        <span class="muted">Yükleniyor…</span>
+      </div>
+    </section>
+
+    <section class="workspace">
+      <label class="dropzone" id="dropzone" for="file-input">
+        <input type="file" id="file-input" hidden>
+        <span class="drop-icon" aria-hidden="true">⇩</span>
+        <span class="drop-title">Dosyayı buraya sürükleyin</span>
+        <span class="drop-sub">veya <u>seçmek için tıklayın</u> · en fazla <span id="max-mb">100</span> MB</span>
+      </label>
+
+      <div class="panel" id="panel" hidden>
+        <div class="file-row">
+          <div>
+            <p class="file-name" id="file-name"></p>
+            <p class="file-meta" id="file-meta"></p>
+          </div>
+          <button class="ghost" id="reset-btn" type="button">Değiştir</button>
+        </div>
+
+        <div class="field">
+          <label for="target-select">Hedef format</label>
+          <select id="target-select" disabled>
+            <option>Dosya inceleniyor…</option>
+          </select>
+          <p class="route-hint" id="route-hint"></p>
+        </div>
+
+        <label class="check" id="first-page-wrap" hidden>
+          <input type="checkbox" id="first-page-only">
+          <span>Çok sayfalı PDF için yalnızca ilk sayfayı üret</span>
+        </label>
+
+        <button class="primary" id="convert-btn" type="button" disabled>
+          Dönüştür ve indir
+        </button>
+        <p class="status" id="status" role="status" aria-live="polite"></p>
+      </div>
+    </section>
+
+    <footer>
+      <p>
+        Tüm işlemler yerel makinede çalışır · Arabirim yalnızca
+        <code>127.0.0.1</code> üzerinde dinler · Yükleme boyutu
+        <code>FILEFORGE_MAX_UPLOAD_MB</code> ile sınırlıdır.
+      </p>
+    </footer>
+  </main>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

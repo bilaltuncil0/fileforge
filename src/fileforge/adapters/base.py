@@ -31,10 +31,14 @@ class ConverterAdapter(Protocol):
         destination: Path,
         source_format: str,
         target_format: str,
+        *,
+        first_page_only: bool = False,
     ) -> ConversionOutcome:
         """``source`` dosyasını ``destination`` yoluna dönüştürür.
 
         ``destination`` çağıran tarafından sandbox içinde verilir.
+        ``first_page_only`` yalnızca çok sayfalı çıktı üretebilen adaptörlerde
+        (PDF -> PNG) anlamlıdır; diğerleri yok sayar.
         """
         ...
 

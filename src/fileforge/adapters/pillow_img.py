@@ -64,6 +64,8 @@ class PillowImageAdapter:
         destination: Path,
         source_format: str,
         target_format: str,
+        *,
+        first_page_only: bool = False,
     ) -> ConversionOutcome:
         from PIL import Image
 

@@ -37,6 +37,26 @@ MIME_TO_FORMAT: dict[str, str] = {
     "application/vnd.oasis.opendocument.text": "odt",
     "application/vnd.oasis.opendocument.spreadsheet": "ods",
     "application/vnd.oasis.opendocument.presentation": "odp",
+    # Faz 2: medya
+    "video/mp4": "mp4",
+    "video/x-matroska": "mkv",
+    "video/webm": "webm",
+    "video/quicktime": "mov",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/x-wav": "wav",
+    "audio/wav": "wav",
+    "audio/x-flac": "flac",
+    "audio/flac": "flac",
+    "audio/ogg": "ogg",
+    "audio/x-m4a": "m4a",
+    "audio/mp4": "m4a",
+    "image/gif": "gif",
+    # Faz 2: belgeler
+    "application/epub+zip": "epub",
+    "text/html": "html",
+    "text/markdown": "md",
+    "text/x-rst": "rst",
 }
 
 # Kanonik format -> birincil MIME
@@ -58,6 +78,20 @@ FORMAT_TO_MIME: dict[str, str] = {
     "odt": "application/vnd.oasis.opendocument.text",
     "ods": "application/vnd.oasis.opendocument.spreadsheet",
     "odp": "application/vnd.oasis.opendocument.presentation",
+    "mp4": "video/mp4",
+    "mkv": "video/x-matroska",
+    "webm": "video/webm",
+    "mov": "video/quicktime",
+    "mp3": "audio/mpeg",
+    "wav": "audio/x-wav",
+    "flac": "audio/flac",
+    "ogg": "audio/ogg",
+    "m4a": "audio/x-m4a",
+    "gif": "image/gif",
+    "epub": "application/epub+zip",
+    "html": "text/html",
+    "md": "text/markdown",
+    "rst": "text/x-rst",
 }
 
 EXTENSION_TO_FORMAT: dict[str, str] = {
@@ -81,6 +115,22 @@ EXTENSION_TO_FORMAT: dict[str, str] = {
     "odt": "odt",
     "ods": "ods",
     "odp": "odp",
+    "mp4": "mp4",
+    "mkv": "mkv",
+    "webm": "webm",
+    "mov": "mov",
+    "mp3": "mp3",
+    "wav": "wav",
+    "flac": "flac",
+    "ogg": "ogg",
+    "m4a": "m4a",
+    "gif": "gif",
+    "epub": "epub",
+    "md": "md",
+    "markdown": "md",
+    "html": "html",
+    "htm": "html",
+    "rst": "rst",
 }
 
 # Uzantıya yalnızca bu genel konteyner MIME'ları için izin verilir.
@@ -131,7 +181,13 @@ def detect_format(path: Path) -> DetectedFormat:
         return DetectedFormat(format=fmt, mime=container_mime, method="container", path=path)
 
     if _looks_like_text(path):
-        return DetectedFormat(format="txt", mime="text/plain", method="text-sniff", path=path)
+        text_format = _detect_text_format(path)
+        return DetectedFormat(
+            format=text_format,
+            mime=FORMAT_TO_MIME[text_format],
+            method="text-sniff",
+            path=path,
+        )
 
     if mime in _AMBIGUOUS_CONTAINER_MIMES:
         fallback = EXTENSION_TO_FORMAT.get(path.suffix.lower().lstrip("."))
@@ -168,6 +224,28 @@ def _detect_container(path: Path) -> tuple[str, str] | None:
     except (zipfile.BadZipFile, OSError):
         return None
     return None
+
+
+def _detect_text_format(path: Path) -> str:
+    """Metin olduğu doğrulanmış dosyada güvenli biçimde alt tür seçer.
+
+    Uzantı yalnızca *içerik metin çıktıktan sonra* kullanılır; böylece
+    uzantıya tek başına güvenilmez.
+    """
+    suffix = path.suffix.lower().lstrip(".")
+    if suffix in {"md", "markdown"}:
+        return "md"
+    if suffix in {"rst"}:
+        return "rst"
+    if suffix in {"html", "htm"}:
+        return "html"
+    try:
+        sample = path.read_bytes()[:1024].lstrip().lower()
+    except OSError:
+        sample = b""
+    if sample.startswith(b"<!doctype html") or sample.startswith(b"<html"):
+        return "html"
+    return "txt"
 
 
 def _looks_like_text(path: Path) -> bool:

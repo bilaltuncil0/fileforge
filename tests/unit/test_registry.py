@@ -67,13 +67,15 @@ def test_router_missing_engine_raises() -> None:
         router.find_route("a", "b")
 
 
-def test_default_registry_contains_phase1_engines() -> None:
+def test_default_registry_contains_phase2_engines() -> None:
     registry = build_default_registry()
     names = {adapter.name for adapter in registry.adapters}
-    assert names == {"pillow", "libreoffice", "poppler"}
+    assert names == {"pillow", "libreoffice", "poppler", "ffmpeg", "pandoc"}
     pairs = registry.all_pairs()
     assert any(p.source == "png" and p.target == "jpg" for p in pairs)
     assert any(p.source == "docx" and p.target == "pdf" for p in pairs)
     assert any(p.source == "pdf" and p.target == "txt" for p in pairs)
+    assert any(p.source == "mp4" and p.target == "mp3" for p in pairs)
+    assert any(p.source == "md" and p.target == "docx" for p in pairs)
     statuses = registry.engine_statuses()
     assert {s.adapter for s in statuses} == names

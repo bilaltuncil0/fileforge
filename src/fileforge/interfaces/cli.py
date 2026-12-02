@@ -1,21 +1,19 @@
-"""Typer tabanlı FileForge CLI: convert, doctor, formats."""
+"""Typer tabanlı FileForge CLI: convert, doctor, formats, web."""
 
 from __future__ import annotations
 
-import shutil
-import time
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
 from fileforge import __version__
-from fileforge.core.detection import FORMAT_TO_MIME, detect_format, normalize_format
-from fileforge.core.exceptions import FileForgeError, UnsupportedFormatError
+from fileforge.core.converter import ConversionService
+from fileforge.core.detection import FORMAT_TO_MIME, normalize_format
+from fileforge.core.exceptions import FileForgeError
 from fileforge.core.models import ConversionResult
 from fileforge.core.registry import build_default_registry
 from fileforge.core.router import Router
-from fileforge.runtime.sandbox import JobSandbox
 
 app = typer.Typer(
     name="fileforge",
@@ -47,51 +45,22 @@ def main(
     """FileForge komut satırı arayüzü."""
 
 
-def _convert_one(
-    router: Router,
-    source: Path,
-    target: str,
-    destination: Path,
-) -> ConversionResult:
-    """Tek dosyayı algıla, rotayı çöz ve sandbox içinde dönüştür."""
-    started = time.perf_counter()
-    detected = detect_format(source)
-    route = router.find_route(detected.format, target)
+def _default_destination(source: Path, target: str) -> Path:
+    return source.with_suffix(f".{target}")
 
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    sandbox = JobSandbox()
-    with sandbox:
-        scratch = sandbox.child(f"output.{target}")
-        outcome = route.adapter.convert(
-            source=source,
-            destination=scratch,
-            source_format=detected.format,
-            target_format=target,
-        )
-        produced = outcome.produced
-        if not produced.is_file():
-            raise UnsupportedFormatError(f"{route.adapter.name} çıktı üretmedi: {source.name}")
-        shutil.move(str(produced), str(destination))
 
-    return ConversionResult(
-        success=True,
-        source=source,
-        output=destination,
-        source_format=detected.format,
-        target_format=target,
-        fidelity=route.pair.fidelity,
-        engine=route.adapter.name,
-        message=f"girdi MIME={detected.mime} ({detected.method}); {outcome.message}",
-        duration_seconds=round(time.perf_counter() - started, 3),
+def _print_result(result: ConversionResult) -> None:
+    fidelity = result.fidelity.value if result.fidelity else "-"
+    chain = " -> ".join(result.route) if result.route else result.source_format
+    typer.echo(
+        f"[OK] {result.source.name} -> {result.output} "
+        f"| fidelity={fidelity} | rota={chain} | motor={result.engine} "
+        f"| {result.duration_seconds:.3f}s"
     )
-
-
-def _resolve_destination(source: Path, target: str, output: Path | None) -> Path:
-    if output is None:
-        return source.with_suffix(f".{target}")
-    if output.is_dir() or output.suffix == "":
-        return output / f"{source.stem}.{target}"
-    return output
+    if len(result.outputs) > 1:
+        typer.echo(f"     {len(result.outputs)} dosya üretildi: {result.output}")
+    if result.message:
+        typer.echo(f"     {result.message}")
 
 
 @app.command()
@@ -108,6 +77,17 @@ def convert(
         Path | None,
         typer.Option("--output", "-o", metavar="CIKTI", help="Çıktı dosyası veya klasörü."),
     ] = None,
+    first_page_only: Annotated[
+        bool,
+        typer.Option(
+            "--first-page-only",
+            help="Çok sayfalı PDF -> PNG dönüşümünde yalnızca ilk sayfayı üret.",
+        ),
+    ] = False,
+    package_multi: Annotated[
+        bool,
+        typer.Option("--zip", help="Çoklu çıktıyı ZIP arşivi olarak paketle."),
+    ] = False,
 ) -> None:
     """Tek dosyayı veya bir klasördeki tüm desteklenen dosyaları dönüştürür."""
     target = normalize_format(target)
@@ -119,7 +99,16 @@ def convert(
         raise typer.BadParameter(f"Girdi bulunamadı: {source_path}")
 
     registry = build_default_registry()
-    router = Router(registry)
+    service = ConversionService(Router(registry))
+
+    def _run(item: Path, destination: Path) -> ConversionResult:
+        return service.convert(
+            item,
+            target,
+            destination,
+            first_page_only=first_page_only,
+            package_multi=package_multi,
+        )
 
     if source_path.is_dir():
         if output is not None and output.exists() and not output.is_dir():
@@ -134,9 +123,7 @@ def convert(
         failed = 0
         for item in files:
             try:
-                result = _convert_one(
-                    router, item, target, _resolve_destination(item, target, out_dir)
-                )
+                result = _run(item, out_dir)
             except FileForgeError as exc:
                 failed += 1
                 typer.echo(f"[HATA] {item.name}: {exc}", err=True)
@@ -146,9 +133,11 @@ def convert(
         typer.echo(f"\nTamamlandı: {ok} başarılı, {failed} başarısız -> {out_dir}")
         raise typer.Exit(code=0 if failed == 0 else 1)
 
-    destination = _resolve_destination(source_path, target, output)
+    destination = (
+        output.expanduser() if output is not None else _default_destination(source_path, target)
+    )
     try:
-        result = _convert_one(router, source_path, target, destination)
+        result = _run(source_path, destination)
     except FileForgeError as exc:
         typer.echo(f"Hata: {exc}", err=True)
         raise typer.Exit(code=1) from exc
@@ -156,15 +145,20 @@ def convert(
     _print_result(result)
 
 
-def _print_result(result: ConversionResult) -> None:
-    fidelity = result.fidelity.value if result.fidelity else "-"
-    typer.echo(
-        f"[OK] {result.source.name} -> {result.output} "
-        f"| fidelity={fidelity} | engine={result.engine} "
-        f"| {result.duration_seconds:.3f}s"
-    )
-    if result.message:
-        typer.echo(f"     {result.message}")
+def _render_table(headers: tuple[str, ...], rows: list[tuple[str, ...]]) -> list[str]:
+    widths = [
+        max(len(headers[index]), *(len(row[index]) for row in rows))
+        for index in range(len(headers))
+    ]
+    lines = [
+        "  ".join(cell.ljust(widths[index]) for index, cell in enumerate(headers)).rstrip(),
+        "  ".join("-" * width for width in widths),
+    ]
+    for row in rows:
+        lines.append(
+            "  ".join(cell.ljust(widths[index]) for index, cell in enumerate(row)).rstrip()
+        )
+    return lines
 
 
 @app.command()
@@ -173,7 +167,6 @@ def doctor() -> None:
     registry = build_default_registry()
     statuses = registry.engine_statuses()
 
-    headers = ("EKLENTI", "MOTOR", "DURUM", "KURULUM")
     rows = [
         (
             status.adapter,
@@ -183,17 +176,10 @@ def doctor() -> None:
         )
         for status in statuses
     ]
-    widths = [max(len(headers[i]), *(len(row[i]) for row in rows)) for i in range(4)]
+    for line in _render_table(("EKLENTI", "MOTOR", "DURUM", "KURULUM"), rows):
+        typer.echo(line)
 
-    def _format(row: tuple[str, str, str, str]) -> str:
-        return "  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)).rstrip()
-
-    typer.echo(_format(headers))
-    typer.echo("  ".join("-" * width for width in widths))
-    for row in rows:
-        typer.echo(_format(row))
-
-    missing = [s.engine for s in statuses if not s.available]
+    missing = [status.engine for status in statuses if not status.available]
     typer.echo("")
     if missing:
         typer.echo(f"Eksik motorlar: {', '.join(missing)}")
@@ -204,32 +190,64 @@ def doctor() -> None:
 
 @app.command()
 def formats() -> None:
-    """Desteklenen dönüşüm çiftlerini ve fidelity etiketlerini listeler."""
+    """Doğrudan dönüşüm çiftlerini ve BFS zincirleme rotalarını listeler."""
     registry = build_default_registry()
-    pairs = registry.all_pairs()
-    available = {s.adapter: s.available for s in registry.engine_statuses()}
+    router = Router(registry)
+    statuses = {status.adapter: status.available for status in registry.engine_statuses()}
 
-    headers = ("KAYNAK", "HEDEF", "FIDELITY", "MOTOR", "DURUM")
-    rows = [
+    typer.echo("DOĞRUDAN DÖNÜŞÜMLER")
+    direct_rows = [
         (
             pair.source,
             pair.target,
             pair.fidelity.value,
             pair.engine,
-            "aktif" if available.get(pair.engine, False) else "motor yok",
+            "aktif" if statuses.get(pair.engine, False) else "motor yok",
         )
-        for pair in pairs
+        for pair in registry.all_pairs()
     ]
-    widths = [max(len(headers[i]), *(len(row[i]) for row in rows)) for i in range(len(headers))]
+    for line in _render_table(("KAYNAK", "HEDEF", "FIDELITY", "MOTOR", "DURUM"), direct_rows):
+        typer.echo(line)
+    typer.echo(f"\nToplam {len(direct_rows)} doğrudan dönüşüm.\n")
 
-    def _format(row: tuple[str, ...]) -> str:
-        return "  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)).rstrip()
+    chained = [route for route in router.all_routes() if not route.is_direct]
+    typer.echo("ZINCIRLI ROTALAR (BFS)")
+    chain_rows = [
+        (
+            route.chain[0],
+            route.chain[-1],
+            route.chain_label,
+            route.fidelity.value,
+            "aktif" if route.available else f"motor yok: {', '.join(route.missing_engines)}",
+        )
+        for route in chained
+    ]
+    if chain_rows:
+        for line in _render_table(("KAYNAK", "HEDEF", "ZINCIR", "FIDELITY", "DURUM"), chain_rows):
+            typer.echo(line)
+    else:
+        typer.echo("(zincirleme rota bulunamadı)")
+    typer.echo(f"\nToplam {len(chain_rows)} zincirleme rota (Faz 2).")
 
-    typer.echo(_format(headers))
-    typer.echo("  ".join("-" * width for width in widths))
-    for row in rows:
-        typer.echo(_format(row))
-    typer.echo(f"\nToplam {len(rows)} doğrudan dönüşüm rotası (Faz 1).")
+
+@app.command()
+def web(
+    host: Annotated[
+        str,
+        typer.Option("--host", help="Dinlenecek adres (varsayılan yerel)."),
+    ] = "127.0.0.1",
+    port: Annotated[
+        int,
+        typer.Option("--port", help="Dinlenecek port."),
+    ] = 8765,
+) -> None:
+    """Yerel sürükle-bırak Web arayüzünü başlatır."""
+    import uvicorn
+
+    from fileforge.interfaces.web import create_app
+
+    typer.echo(f"FileForge Web UI: http://{host}:{port}  (durdurmak için Ctrl+C)")
+    uvicorn.run(create_app(), host=host, port=port, log_level="info")
 
 
 if __name__ == "__main__":
