@@ -1,6 +1,6 @@
 # FileForge
 
-[![CI](https://github.com/bilaltuncil0/fileforge/actions/workflows/ci.yml/badge.svg)](https://github.com/bilaltuncil0/fileforge/actions/workflows/ci.yml)
+[![CI](https://github.com/bilaltuncil0/fileforge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bilaltuncil0/fileforge/actions/workflows/ci.yml)
 
 Yerel, güvenli, eklenti tabanlı evrensel dosya dönüştürücü (**v0.1.0 / Faz 1**).
 
