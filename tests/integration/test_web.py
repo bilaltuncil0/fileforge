@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from fileforge.core.exceptions import PathTraversalError
 from fileforge.interfaces.web import create_app
 
 
@@ -72,7 +73,7 @@ def test_doctor_endpoint(client: TestClient) -> None:
     response = client.get("/api/doctor")
     assert response.status_code == 200
     payload = response.json()
-    assert payload["version"] == "0.3.0"
+    assert payload["version"] == "0.3.1"
     assert payload["max_upload_mb"] == 100
     engines = {engine["adapter"]: engine for engine in payload["engines"]}
     assert set(engines) == {"pillow", "libreoffice", "poppler", "ffmpeg", "pandoc"}
@@ -198,3 +199,47 @@ def test_convert_misnamed_extension_succeeds_in_web(client: TestClient) -> None:
     )
     assert response.status_code == 200
     assert response.content.startswith(b"\xff\xd8\xff")
+
+
+def test_csrf_and_host_headers_enforced(client: TestClient) -> None:
+    foreign_origin = client.post(
+        "/api/inspect",
+        headers={"Origin": "https://evil.example"},
+        files={"file": ("gorunum.png", _png_bytes(), "image/png")},
+    )
+    assert foreign_origin.status_code == 403
+
+    cross_site = client.post(
+        "/api/convert",
+        headers={"Sec-Fetch-Site": "cross-site"},
+        files={"file": ("gorunum.png", _png_bytes(), "image/png")},
+        data={"to": "jpg"},
+    )
+    assert cross_site.status_code == 403
+
+    bad_host = client.get("/api/doctor", headers={"Host": "evil.example:8765"})
+    assert bad_host.status_code == 403
+
+
+def test_path_traversal_error_returns_400(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _raise_traversal(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        raise PathTraversalError("kaçış engellendi")
+
+    monkeypatch.setattr("fileforge.core.converter.ConversionService.convert", _raise_traversal)
+    response = client.post(
+        "/api/convert",
+        files={"file": ("gorunum.png", _png_bytes(), "image/png")},
+        data={"to": "jpg"},
+    )
+    assert response.status_code == 400
+
+
+def test_dot_only_filename_sanitized_to_dosya(client: TestClient) -> None:
+    response = client.post(
+        "/api/inspect",
+        files={"file": (".png", _png_bytes(), "image/png")},
+    )
+    assert response.status_code == 200
+    assert response.json()["filename"] == "dosya.png"

@@ -155,6 +155,10 @@ _OOXML_MARKERS = {
 _SNIFF_BYTES = 8192
 _TEXT_HINT_BYTES = 1024
 _MAX_ZIP_MIMETYPE_BYTES = 256
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_OLE2_EXTENSIONS = {"doc", "xls", "ppt"}
+_UTF8_BOM = b"\xef\xbb\xbf"
+_UTF16_BOMS = (b"\xff\xfe", b"\xfe\xff")
 
 
 def normalize_format(name: str) -> str:
@@ -180,6 +184,11 @@ def detect_format(path: Path) -> DetectedFormat:
     if container is not None:
         fmt, container_mime = container
         return DetectedFormat(format=fmt, mime=container_mime, method="container", path=path)
+
+    ole2 = _detect_ole2(path)
+    if ole2 is not None:
+        fmt, ole_mime = ole2
+        return DetectedFormat(format=fmt, mime=ole_mime, method="container", path=path)
 
     if _looks_like_text(path):
         text_format = _detect_text_format(path)
@@ -232,6 +241,21 @@ def _detect_container(path: Path) -> tuple[str, str] | None:
     return None
 
 
+def _detect_ole2(path: Path) -> tuple[str, str] | None:
+    """OLE2/CFB (.doc, .xls, .ppt) magic baytlarını uzantı ile doğrular."""
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(len(_OLE2_MAGIC))
+    except OSError:
+        return None
+    if head != _OLE2_MAGIC:
+        return None
+    ext = path.suffix.lower().lstrip(".")
+    if ext in _OLE2_EXTENSIONS:
+        return ext, FORMAT_TO_MIME[ext]
+    return None
+
+
 def _detect_text_format(path: Path) -> str:
     """Metin olduğu doğrulanmış dosyada güvenli biçimde alt tür seçer.
 
@@ -247,16 +271,35 @@ def _detect_text_format(path: Path) -> str:
         return "html"
     try:
         with path.open("rb") as handle:
-            sample = handle.read(_TEXT_HINT_BYTES).lstrip().lower()
+            raw = handle.read(_TEXT_HINT_BYTES)
     except OSError:
-        sample = b""
-    if sample.startswith(b"<!doctype html") or sample.startswith(b"<html"):
+        raw = b""
+    if raw.startswith(_UTF16_BOMS) and not raw.startswith(b"\xff\xfe\x00\x00"):
+        text = raw.decode("utf-16", errors="ignore").lstrip().lower()
+    else:
+        encoding = "utf-8-sig" if raw.startswith(_UTF8_BOM) else "utf-8"
+        text = raw.decode(encoding, errors="ignore").lstrip().lower()
+    if text.startswith("<!doctype html") or text.startswith("<html"):
         return "html"
     return "txt"
 
 
+def _decode_with_boundary_trim(sample: bytes, encoding: str) -> bool:
+    try:
+        sample.decode(encoding)
+    except UnicodeDecodeError as exc:
+        if len(sample) == _SNIFF_BYTES and exc.reason == "unexpected end of data" and exc.start > 0:
+            try:
+                sample[: exc.start].decode(encoding)
+            except UnicodeDecodeError:
+                return False
+            return True
+        return False
+    return True
+
+
 def _looks_like_text(path: Path) -> bool:
-    """İçeriği UTF-8 metin gibi görünüyor mu?"""
+    """İçeriği UTF-8 veya UTF-16 (BOM'lu) metin gibi görünüyor mu?"""
     try:
         with path.open("rb") as handle:
             sample = handle.read(_SNIFF_BYTES)
@@ -264,17 +307,9 @@ def _looks_like_text(path: Path) -> bool:
         return False
     if not sample:
         return False
+    if sample.startswith(_UTF16_BOMS) and not sample.startswith(b"\xff\xfe\x00\x00"):
+        return _decode_with_boundary_trim(sample, "utf-16")
     if b"\x00" in sample:
         return False
-    try:
-        sample.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        # Tampon sınırında (8192 byte) bölünmüş çok-baytlı UTF-8 karakterini kırp.
-        if len(sample) == _SNIFF_BYTES and exc.reason == "unexpected end of data" and exc.start > 0:
-            try:
-                sample[: exc.start].decode("utf-8")
-            except UnicodeDecodeError:
-                return False
-            return True
-        return False
-    return True
+    encoding = "utf-8-sig" if sample.startswith(_UTF8_BOM) else "utf-8"
+    return _decode_with_boundary_trim(sample, encoding)

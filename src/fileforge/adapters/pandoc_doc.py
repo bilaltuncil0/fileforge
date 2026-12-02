@@ -34,6 +34,10 @@ _WRITERS = {
     "odt": "odt",
 }
 
+# Debian/Ubuntu pandoc paketleri veri dosyalarını gömmeden derlediği için
+# docx/odt/epub yazıcıları --sandbox altında şablon okuyamıyor (kod 97).
+_SANDBOX_SAFE_TARGETS = {"md", "html", "rst"}
+
 _TIMEOUT_SECONDS = 180.0
 
 
@@ -73,7 +77,6 @@ class PandocDocAdapter(BinaryEngineMixin):
             )
         command = [
             "pandoc",
-            "--sandbox",
             str(source),
             "-f",
             reader,
@@ -82,6 +85,8 @@ class PandocDocAdapter(BinaryEngineMixin):
             "-o",
             str(destination),
         ]
+        if target_format in _SANDBOX_SAFE_TARGETS:
+            command.insert(1, "--sandbox")
         if target_format == "html":
             command.append("--standalone")
         return command
@@ -97,8 +102,11 @@ class PandocDocAdapter(BinaryEngineMixin):
     ) -> ConversionOutcome:
         destination.parent.mkdir(parents=True, exist_ok=True)
         run(
-            self.build_command(source, destination, source_format, target_format),
+            self.build_command(
+                source.resolve(), destination.resolve(), source_format, target_format
+            ),
             timeout=_TIMEOUT_SECONDS,
+            cwd=destination.parent,
         )
         if not destination.is_file():
             raise ConversionError("Pandoc çıktı üretmedi")

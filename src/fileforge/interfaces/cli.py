@@ -50,29 +50,24 @@ def _default_destination(source: Path, target: str) -> Path:
     return source.with_suffix(f".{target}")
 
 
-def _directory_destination(
+def _directory_base_name(
     *,
     item: Path,
     out_dir: Path,
     target: str,
     package_multi: bool,
     collides: bool,
-    used: set[Path],
-) -> Path:
-    if not collides and not package_multi:
-        candidate = out_dir / f"{item.stem}.{target}"
-        if candidate not in used:
-            used.add(candidate)
-            return out_dir
+    used: set[str],
+) -> str:
     ext = item.suffix.lstrip(".")
     base = f"{item.stem}_{ext}" if (collides and ext) else item.stem
     suffix = ".zip" if package_multi else f".{target}"
-    candidate = out_dir / f"{base}{suffix}"
+    candidate = base
     counter = 2
-    while candidate in used:
-        candidate = out_dir / f"{base}_{counter}{suffix}"
+    while f"{candidate}{suffix}" in used or (out_dir / f"{candidate}{suffix}").exists():
+        candidate = f"{base}_{counter}"
         counter += 1
-    used.add(candidate)
+    used.add(f"{candidate}{suffix}")
     return candidate
 
 
@@ -128,13 +123,21 @@ def convert(
     registry = build_default_registry()
     service = ConversionService(Router(registry))
 
-    def _run(item: Path, destination: Path) -> ConversionResult:
+    def _run(
+        item: Path,
+        destination: Path,
+        *,
+        output_stem: str | None = None,
+        multi_output_prefix: str | None = None,
+    ) -> ConversionResult:
         return service.convert(
             item,
             target,
             destination,
             first_page_only=first_page_only,
             package_multi=package_multi,
+            output_stem=output_stem,
+            multi_output_prefix=multi_output_prefix,
         )
 
     if source_path.is_dir():
@@ -147,20 +150,25 @@ def convert(
             typer.echo(f"Klasörde dosya yok: {source_path}", err=True)
             raise typer.Exit(code=1)
         stem_counts = Counter(p.stem for p in files)
-        used_destinations: set[Path] = set()
+        used_names: set[str] = set()
         ok = 0
         failed = 0
         for item in files:
-            item_dest = _directory_destination(
+            base_name = _directory_base_name(
                 item=item,
                 out_dir=out_dir,
                 target=target,
                 package_multi=package_multi,
                 collides=stem_counts[item.stem] > 1,
-                used=used_destinations,
+                used=used_names,
             )
             try:
-                result = _run(item, item_dest)
+                result = _run(
+                    item,
+                    out_dir,
+                    output_stem=base_name,
+                    multi_output_prefix=base_name,
+                )
             except FileForgeError as exc:
                 failed += 1
                 typer.echo(f"[HATA] {item.name}: {exc}", err=True)
@@ -183,6 +191,8 @@ def convert(
 
 
 def _render_table(headers: tuple[str, ...], rows: list[tuple[str, ...]]) -> list[str]:
+    if not rows:
+        return []
     widths = [
         max(len(headers[index]), *(len(row[index]) for row in rows))
         for index in range(len(headers))

@@ -143,8 +143,11 @@ class FFmpegMediaAdapter(BinaryEngineMixin):
     ) -> ConversionOutcome:
         destination.parent.mkdir(parents=True, exist_ok=True)
         run(
-            self.build_command(source, destination, source_format, target_format),
+            self.build_command(
+                source.resolve(), destination.resolve(), source_format, target_format
+            ),
             timeout=_TIMEOUT_SECONDS,
+            cwd=destination.parent,
         )
         if not destination.is_file():
             raise ConversionError("FFmpeg çıktı üretmedi")

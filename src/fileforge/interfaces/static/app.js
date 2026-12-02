@@ -192,7 +192,7 @@ async function convertFile() {
     document.body.appendChild(link);
     link.click();
     link.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     setStatus(`Hazır: ${filename} (${formatBytes(blob.size)})`, "ok");
   } catch (error) {
     setStatus(String(error.message || error), "error");

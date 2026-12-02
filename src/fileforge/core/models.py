@@ -170,8 +170,8 @@ class Route:
     def missing_engines(self) -> list[str]:
         missing: list[str] = []
         for step in self.steps:
-            if not step.adapter.is_available() and step.adapter.engine not in missing:
-                missing.append(step.adapter.engine)
+            if not step.adapter.is_available() and step.adapter.name not in missing:
+                missing.append(step.adapter.name)
         return missing
 
     @property

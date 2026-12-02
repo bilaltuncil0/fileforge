@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -23,6 +25,13 @@ def _ensure_no_overwrite(source: Path, destination: Path) -> None:
     """Kaynak dosya ile hedef yol aynı gerçek dosyayı gösteriyorsa işlemi engeller."""
     if source.resolve() == destination.resolve():
         raise ConversionError(f"Hedef yol kaynak dosyanın üzerine yazamaz: {destination}")
+
+
+def _is_dir_target(destination: Path) -> bool:
+    """Hedef yolun bir dizin olup olmadığını güvenle belirler."""
+    if destination.exists():
+        return destination.is_dir()
+    return destination.suffix == ""
 
 
 def _validate_outputs(adapter_name: str, source: Path, outputs: tuple[Path, ...]) -> None:
@@ -54,6 +63,8 @@ class ConversionService:
         *,
         first_page_only: bool = False,
         package_multi: bool = False,
+        output_stem: str | None = None,
+        multi_output_prefix: str | None = None,
     ) -> ConversionResult:
         """Dosyayı (gerekirse çok adımlı fan-out zinciriyle) dönüştürür ve teslim eder."""
         source = Path(source).expanduser()
@@ -64,9 +75,10 @@ class ConversionService:
         route = self._router.find_route(detected.format, target)
 
         if not (package_multi or destination.suffix.lower() == ".zip"):
+            effective_stem = output_stem or source.stem
             planned = (
-                destination / f"{source.stem}.{target}"
-                if (destination.is_dir() or destination.suffix == "")
+                destination / f"{effective_stem}.{target}"
+                if _is_dir_target(destination)
                 else destination
             )
             _ensure_no_overwrite(source, planned)
@@ -130,6 +142,8 @@ class ConversionService:
                 destination=destination,
                 outcome=final_outcome,
                 package_multi=package_multi,
+                output_stem=output_stem,
+                multi_output_prefix=multi_output_prefix,
             )
 
         engines = "+".join(route.engines)
@@ -160,35 +174,49 @@ class ConversionService:
         destination: Path,
         outcome: ConversionOutcome,
         package_multi: bool,
+        output_stem: str | None = None,
+        multi_output_prefix: str | None = None,
     ) -> tuple[Path, list[Path], bool]:
         """Sandbox çıktılarını hedef yola/dizine/zip'e taşır."""
+        effective_stem = output_stem or source.stem
+
         if outcome.is_multi:
             if package_multi or destination.suffix.lower() == ".zip":
-                archive_path = (
-                    destination
-                    if destination.suffix.lower() == ".zip"
-                    else destination.with_suffix(".zip")
-                )
+                if _is_dir_target(destination):
+                    archive_path = destination / f"{effective_stem}.zip"
+                elif destination.suffix.lower() == ".zip":
+                    archive_path = destination
+                else:
+                    archive_path = destination.with_suffix(".zip")
                 _ensure_no_overwrite(source, archive_path)
                 archive_path.parent.mkdir(parents=True, exist_ok=True)
                 self._write_archive(outcome.outputs, archive_path)
                 return archive_path, [archive_path], True
 
-            if destination.is_dir() or destination.suffix == "":
+            if _is_dir_target(destination):
                 out_dir = destination
             else:
                 out_dir = destination.parent / destination.stem
             out_dir.mkdir(parents=True, exist_ok=True)
+
+            prefix = multi_output_prefix
+            if prefix is None and any(
+                (out_dir / Path(item.name).name).exists() for item in outcome.outputs
+            ):
+                prefix = effective_stem
+
             delivered: list[Path] = []
             for produced in outcome.outputs:
-                final_path = out_dir / Path(produced.name).name
+                base_name = Path(produced.name).name
+                filename = f"{prefix}-{base_name}" if prefix else base_name
+                final_path = out_dir / filename
                 _ensure_no_overwrite(source, final_path)
                 shutil.move(str(produced), str(final_path))
                 delivered.append(final_path)
             return out_dir, delivered, False
 
-        if destination.is_dir() or destination.suffix == "":
-            final_path = destination / f"{source.stem}.{target}"
+        if _is_dir_target(destination):
+            final_path = destination / f"{effective_stem}.{target}"
         else:
             final_path = destination
         _ensure_no_overwrite(source, final_path)
@@ -198,7 +226,19 @@ class ConversionService:
 
     @staticmethod
     def _write_archive(pages: tuple[Path, ...], archive_path: Path) -> None:
-        with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            for page in pages:
-                # Dosya adı enjeksiyonunu engelle: yalnızca taban adı arşivlenir.
-                archive.write(page, arcname=Path(page.name).name)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{archive_path.stem}-",
+            suffix=".zip.tmp",
+            dir=archive_path.parent,
+        )
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                for page in pages:
+                    # Dosya adı enjeksiyonunu engelle: yalnızca taban adı arşivlenir.
+                    archive.write(page, arcname=Path(page.name).name)
+            os.replace(tmp_path, archive_path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise

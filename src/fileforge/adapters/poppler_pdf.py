@@ -55,11 +55,16 @@ class PopplerPdfAdapter:
                     "-layout",
                     "-enc",
                     "UTF-8",
-                    str(source),
-                    str(destination),
+                    str(source.resolve()),
+                    str(destination.resolve()),
                 ],
                 timeout=_TIMEOUT_SECONDS,
+                cwd=destination.parent,
             )
+            if not destination.is_file() or destination.stat().st_size == 0:
+                raise ConversionError(
+                    "PDF içinden metin çıkarılamadı (dosya boş veya yalnızca taranmış olabilir)"
+                )
             return ConversionOutcome(produced=destination, message="pdftotext ile düz metin")
 
         if target_format == "png":
@@ -77,8 +82,8 @@ class PopplerPdfAdapter:
         command = ["pdftoppm", "-png", "-r", _RENDER_DPI]
         if first_page_only:
             command.append("-singlefile")
-        command.extend([str(source), str(prefix)])
-        run(command, timeout=_TIMEOUT_SECONDS)
+        command.extend([str(source.resolve()), str(prefix.resolve())])
+        run(command, timeout=_TIMEOUT_SECONDS, cwd=render_dir)
 
         generated = sorted(render_dir.glob("page*.png"), key=_page_number)
         if not generated:

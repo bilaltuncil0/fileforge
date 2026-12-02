@@ -107,3 +107,36 @@ def test_zip_oversized_mimetype_is_ignored_and_corrupt_zip_safe(tmp_path: Path) 
     corrupt.write_bytes(b"PK\x03\x04\x14\x00\x00\x00bozuk-zip-govdesi")
     with pytest.raises(UnsupportedFormatError):
         detect_format(corrupt)
+
+
+def test_ole2_magic_detection_for_legacy_office(tmp_path: Path) -> None:
+    ole_header = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64
+    for ext, expected_mime in (
+        ("doc", "application/msword"),
+        ("xls", "application/vnd.ms-excel"),
+        ("ppt", "application/vnd.ms-powerpoint"),
+    ):
+        sample = tmp_path / f"belge.{ext}"
+        sample.write_bytes(ole_header)
+        detected = detect_format(sample)
+        assert detected.format == ext
+        assert detected.mime == expected_mime
+
+    unknown = tmp_path / "bilinmeyen.bin"
+    unknown.write_bytes(ole_header)
+    with pytest.raises(UnsupportedFormatError):
+        detect_format(unknown)
+
+
+def test_utf16_and_utf8_bom_text_detection(tmp_path: Path) -> None:
+    utf16_le = tmp_path / "le.txt"
+    utf16_le.write_bytes(b"\xff\xfe" + "Türkçe metin".encode("utf-16-le"))
+    assert detect_format(utf16_le).format == "txt"
+
+    utf16_be = tmp_path / "be.txt"
+    utf16_be.write_bytes(b"\xfe\xff" + "Türkçe metin".encode("utf-16-be"))
+    assert detect_format(utf16_be).format == "txt"
+
+    utf8_bom = tmp_path / "sayfa.txt"
+    utf8_bom.write_bytes(b"\xef\xbb\xbf<!DOCTYPE html><html></html>")
+    assert detect_format(utf8_bom).format == "html"

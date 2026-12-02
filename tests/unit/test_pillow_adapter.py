@@ -82,3 +82,22 @@ def test_cmyk_to_png_and_rgba_to_tiff_preserve_alpha(tmp_path: Path) -> None:
     with Image.open(tiff_out) as tiff_img:
         assert tiff_img.mode == "RGBA"
         assert tiff_img.getpixel((0, 0))[3] == 128
+
+
+def test_transparent_rgba_to_jpg_and_bmp_composites_white_background(tmp_path: Path) -> None:
+    adapter = PillowImageAdapter()
+    src = tmp_path / "seffaf.png"
+    img = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
+    img.putpixel((8, 8), (200, 20, 20, 255))
+    img.save(src, "PNG")
+
+    jpg_out = tmp_path / "seffaf.jpg"
+    adapter.convert(src, jpg_out, "png", "jpg")
+    with Image.open(jpg_out) as jpg_img:
+        corner = jpg_img.getpixel((0, 0))
+        assert all(channel >= 245 for channel in corner), f"Beklenen beyaz zemin, gelen: {corner}"
+
+    bmp_out = tmp_path / "seffaf.bmp"
+    adapter.convert(src, bmp_out, "png", "bmp")
+    with Image.open(bmp_out) as bmp_img:
+        assert bmp_img.getpixel((0, 0)) == (255, 255, 255)

@@ -14,7 +14,7 @@ from PIL import Image
 from typer.testing import CliRunner
 
 from fileforge.core.detection import detect_format
-from fileforge.interfaces.cli import app
+from fileforge.interfaces.cli import _render_table, app
 
 runner = CliRunner()
 
@@ -150,3 +150,32 @@ def test_convert_refuses_to_overwrite_source(tmp_path: Path) -> None:
     assert result.exit_code == 1
     assert "üzerine yazamaz" in result.output
     assert lying.read_bytes() == original
+
+
+def test_render_table_handles_empty_rows() -> None:
+    assert _render_table(("A", "B"), []) == []
+
+
+@pytest.mark.skipif(shutil.which("pdftoppm") is None, reason="Poppler kurulu değil")
+def test_convert_directory_multipage_pdfs_preserve_stems(tmp_path: Path) -> None:
+    source_dir = tmp_path / "pdfler"
+    source_dir.mkdir()
+    for name in ("bir", "iki"):
+        pages = [Image.new("RGB", (60, 60), (255, 255, 255)) for _ in range(2)]
+        pages[0].save(
+            source_dir / f"{name}.pdf",
+            "PDF",
+            save_all=True,
+            append_images=pages[1:],
+            resolution=72,
+        )
+
+    out_dir = tmp_path / "sayfalar"
+    result = runner.invoke(app, ["convert", str(source_dir), "--to", "png", "-o", str(out_dir)])
+    assert result.exit_code == 0, result.output
+    assert sorted(p.name for p in out_dir.iterdir()) == [
+        "bir-page-001.png",
+        "bir-page-002.png",
+        "iki-page-001.png",
+        "iki-page-002.png",
+    ]

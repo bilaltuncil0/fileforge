@@ -81,10 +81,11 @@ class LibreOfficeAdapter(BinaryEngineMixin):
                 "--convert-to",
                 "pdf",
                 "--outdir",
-                str(out_dir),
-                str(source),
+                str(out_dir.resolve()),
+                str(source.resolve()),
             ],
             timeout=_TIMEOUT_SECONDS,
+            cwd=job_dir,
         )
 
         produced = out_dir / f"{source.stem}.pdf"

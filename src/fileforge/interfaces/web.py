@@ -15,6 +15,7 @@ import shutil
 import tempfile
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
@@ -31,6 +32,7 @@ from fileforge.core.exceptions import (
     FileForgeError,
     InvalidInputError,
     MissingEngineError,
+    PathTraversalError,
     UnsupportedFormatError,
 )
 from fileforge.core.registry import AdapterRegistry, build_default_registry
@@ -40,6 +42,15 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 DEFAULT_MAX_UPLOAD_MB = 100
 _CHUNK_SIZE = 1024 * 1024
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
+
+
+def _extract_hostname(host_header: str) -> str:
+    value = host_header.strip().lower()
+    if value.startswith("["):
+        end = value.find("]")
+        return value[: end + 1] if end != -1 else value
+    return value.split(":", 1)[0]
 
 
 def _resolve_limit_mb(max_upload_mb: int | None) -> int:
@@ -57,6 +68,11 @@ def _sanitize_filename(name: str | None) -> str:
     cleaned = Path(cleaned.replace("\\", "/")).name.strip()
     if cleaned in {"", ".", ".."}:
         raise HTTPException(status_code=400, detail="Geçersiz dosya adı")
+    if cleaned.startswith("."):
+        stripped = cleaned.lstrip(".")
+        if not stripped:
+            raise HTTPException(status_code=400, detail="Geçersiz dosya adı")
+        return f"dosya.{stripped}"
     return cleaned
 
 
@@ -65,6 +81,8 @@ def _error_status(exc: FileForgeError) -> int:
         return 409
     if isinstance(exc, ConversionTimeoutError):
         return 504
+    if isinstance(exc, PathTraversalError):
+        return 400
     if isinstance(exc, (UnsupportedFormatError, InvalidInputError)):
         return 415
     if isinstance(exc, ConversionError):
@@ -115,6 +133,42 @@ def create_app(
 
     @app.middleware("http")
     async def _security_middleware(request, call_next):  # type: ignore[no-untyped-def]
+        host_header = request.headers.get("host", "").strip()
+        is_testclient = request.client is not None and request.client.host == "testclient"
+        allowed_hosts = _LOCAL_HOSTS | ({"testserver"} if is_testclient else set())
+        req_hostname = _extract_hostname(host_header) if host_header else ""
+        if req_hostname not in allowed_hosts:
+            return JSONResponse(status_code=403, content={"detail": "Geçersiz Host başlığı"})
+
+        if request.method == "POST":
+            sec_fetch_site = request.headers.get("sec-fetch-site")
+            if sec_fetch_site is not None and sec_fetch_site.strip().lower() not in {
+                "same-origin",
+                "none",
+            }:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Farklı kaynaklı POST isteği engellendi"},
+                )
+            origin = request.headers.get("origin")
+            if origin is not None:
+                parsed = urlparse(origin.strip())
+                origin_host = (parsed.hostname or "").lower()
+                if parsed.scheme not in {"http", "https"} or origin_host not in {
+                    "127.0.0.1",
+                    "localhost",
+                    "::1",
+                }:
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Dış kaynaklı Origin engellendi"},
+                    )
+                if req_hostname != "testserver" and parsed.netloc.lower() != host_header.lower():
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Uyumsuz Origin başlığı"},
+                    )
+
         if request.url.path in {"/api/convert", "/api/inspect"}:
             declared = request.headers.get("content-length")
             if declared is not None:

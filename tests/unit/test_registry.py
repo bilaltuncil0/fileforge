@@ -28,7 +28,13 @@ class FakeAdapter:
         ]
 
     def convert(
-        self, source: Path, destination: Path, source_format: str, target_format: str
+        self,
+        source: Path,
+        destination: Path,
+        source_format: str,
+        target_format: str,
+        *,
+        first_page_only: bool = False,
     ) -> ConversionOutcome:
         destination.write_bytes(b"x")
         return ConversionOutcome(produced=destination)
