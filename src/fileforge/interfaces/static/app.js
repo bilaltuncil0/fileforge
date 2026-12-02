@@ -112,8 +112,27 @@ function updateRouteHint() {
   el.routeHint.textContent =
     `rota: ${selected.chain_label} · fidelity: ${selected.fidelity} · ` +
     `motor: ${selected.engines.join(", ")}`;
-  const isPdf = selected.chain[0] === "pdf" && selected.chain[selected.chain.length - 1] === "png";
-  el.firstPageWrap.hidden = !isPdf;
+  const hasPdfToPng = selected.chain.some(
+    (fmt, index) => fmt === "pdf" && selected.chain[index + 1] === "png"
+  );
+  el.firstPageWrap.hidden = !hasPdfToPng;
+}
+
+function parseDispositionFilename(disposition, fallback) {
+  if (!disposition) return fallback;
+  const utf8Match = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(disposition);
+  if (utf8Match) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim().replace(/^"|"$/g, ""));
+    } catch {
+      // Bozuk yüzde kodlaması varsa klasik filename alanına düş.
+    }
+  }
+  const plainMatch = /filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)/i.exec(disposition);
+  if (plainMatch) {
+    return (plainMatch[1] || plainMatch[2]).trim();
+  }
+  return fallback;
 }
 
 async function inspectFile(file) {
@@ -164,8 +183,7 @@ async function convertFile() {
     if (!response.ok) throw new Error(await readError(response));
     const blob = await response.blob();
     const disposition = response.headers.get("content-disposition") || "";
-    const match = /filename\*?=(?:UTF-8''|")?([^";]+)/i.exec(disposition);
-    const filename = match ? decodeURIComponent(match[1].replace(/"/g, "")) : `cikti.${target}`;
+    const filename = parseDispositionFilename(disposition, `cikti.${target}`);
 
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");

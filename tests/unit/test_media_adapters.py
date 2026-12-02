@@ -43,6 +43,13 @@ def test_ffmpeg_video_and_gif_commands() -> None:
     assert "libvpx-vp9" in video_cmd
     assert "-map" in video_cmd
 
+    for target in ("mp4", "mkv", "mov"):
+        h264_cmd = adapter.build_command(Path("a.gif"), Path(f"b.{target}"), "gif", target)
+        assert "-pix_fmt" in h264_cmd
+        assert h264_cmd[h264_cmd.index("-pix_fmt") + 1] == "yuv420p"
+        assert "-vf" in h264_cmd
+        assert h264_cmd[h264_cmd.index("-vf") + 1] == "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+
     gif_cmd = adapter.build_command(Path("a.mp4"), Path("b.gif"), "mp4", "gif")
     assert "-vf" in gif_cmd
     assert "-an" in gif_cmd
@@ -61,6 +68,7 @@ def test_pandoc_pairs_and_commands() -> None:
 
     html_cmd = adapter.build_command(Path("not.md"), Path("cikti.html"), "md", "html")
     assert html_cmd[0] == "pandoc"
+    assert "--sandbox" in html_cmd
     assert html_cmd[html_cmd.index("-f") + 1] == "markdown"
     assert html_cmd[html_cmd.index("-t") + 1] == "html5"
     assert "--standalone" in html_cmd

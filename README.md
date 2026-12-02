@@ -2,13 +2,13 @@
 
 [![CI](https://github.com/bilaltuncil0/fileforge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bilaltuncil0/fileforge/actions/workflows/ci.yml)
 
-Yerel, güvenli, eklenti tabanlı evrensel dosya dönüştürücü (**v0.2.0 / Faz 2**).
+Yerel, güvenli, eklenti tabanlı evrensel dosya dönüştürücü (**v0.3.0**).
 
 FileForge, kırılgan dosya ayrıştırıcılarını sıfırdan yazmak yerine kanıtlanmış sistem araçlarını (**Pillow**, **Poppler**, **LibreOffice**, **FFmpeg**, **Pandoc**) tip güvenli bir çekirdek ve izole bir çalıştırma katmanı arkasında orkestre eder.
 
 ## Öne Çıkan Özellikler
 
-- **BFS Zincirleme Dönüşüm:** Doğrudan rota yoksa en kısa adımlı grafik yolu otomatik bulunur (örn. `docx -> pdf -> png`, `xlsx -> pdf -> png`, `md -> html -> pdf`). Eşit uzunlukta en yüksek fidelity'li rota seçilir; döngüler engellenir. Zincirin fidelity'si **en zayıf halkaya** eşittir.
+- **BFS Zincirleme ve Çok Sayfalı Fan-Out:** Doğrudan rota yoksa en kısa adımlı grafik yolu otomatik bulunur (örn. `docx -> pdf -> png`, `pdf -> png -> jpg`, `md -> html -> pdf`). Ara adımdan çıkan çok sayfalı sonuçlar sonraki adımdan tek tek geçirilerek tüm sayfalar (veya ZIP) üretilir; `--first-page-only` ile yalnızca ilk sayfa alınabilir. Eşit uzunlukta en yüksek fidelity'li rota seçilir; döngüler engellenir. Zincirin fidelity'si **en zayıf halkaya** eşittir.
 - **Çok Sayfalı PDF → PNG:** Tüm sayfalar `page-001.png`, `page-002.png` … olarak üretilir. Tek sayfalı PDF'lerde tek dosya döner (geriye uyumlu). Çıktı dizini, otomatik ZIP (`-o çıktı.zip`) veya `--first-page-only` desteklenir.
 - **Yeni Motorlar:** **FFmpeg** (video/ses dönüşümü, videodan ses/GIF çıkarma) ve **Pandoc** (`md`, `html`, `rst`, `epub`, `docx`, `odt` arası; TeX Live gerektiren doğrudan PDF yok — `md -> pdf` BFS ile `md -> html -> pdf` olur).
 - **Yerel Web Arayüzü:** `fileforge web` ile `127.0.0.1:8765` üzerinde sürükle-bırak arayüz. Saf FastAPI + gömülü HTML/CSS/Vanilla JS; Node.js veya derleme adımı yok.
@@ -36,14 +36,13 @@ src/fileforge/
   - `poppler-utils` (`pdftoppm`, `pdftotext`): PDF → PNG/TXT
   - `libreoffice` (`soffice`): Ofis/HTML → PDF
   - `ffmpeg`: video/ses dönüşümleri
-  - `pandoc`: hafif belge formatları arası dönüşüm
-  - `libmagic1`: sistem MIME kütüphanesi (önerilir)
+  - `pandoc`: hafif belge formatları arası dönüşüm (`--sandbox` ile)
 
-> **Not:** Pillow tabanlı raster dönüşümleri (`png`, `jpg`, `webp`, `bmp`, `tiff`, `pdf`) ek sistem motoru gerektirmez.
+> **Not:** Pillow tabanlı raster dönüşümleri (`png`, `jpg`, `webp`, `bmp`, `tiff`, `pdf`) ek sistem motoru gerektirmez. Magic bytes algılama saf Python `filetype` ile yapılır (`libmagic1` gerekmez).
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y libmagic1 poppler-utils libreoffice ffmpeg pandoc
+sudo apt-get install -y poppler-utils libreoffice ffmpeg pandoc
 
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
@@ -126,13 +125,13 @@ Zincirleme rotada toplam etiket, zincirdeki **en zayıf halkadır**
 (`lossless > high > lossy > best-effort`). Örn. `docx -> pdf -> png` = `high`;
 `pdf -> png -> jpg` = `lossy`.
 
-## Bilinen Sınırlamalar (v0.2.0)
+## Bilinen Sınırlamalar (v0.3.0)
 
 - Çok kareli TIFF veya animasyonlu raster görüntülerde Pillow adaptörü ilk kareyi dönüştürür.
 - Görüntü → PDF tek sayfalıktır; OCR ile metin katmanı eklenmez.
 - Pandoc adaptörü TeX Live gerektiren doğrudan PDF hedefi sunmaz (BFS + LibreOffice kullanılır).
 - FFmpeg dönüşümleri yeniden kodlama yapar (akış kopyalama yok); büyük videolarda süre uzayabilir.
-- Zincirdeki ara adımlar tek dosya üretmelidir; ara adımda çok sayfalı çıktı desteklenmez.
+- Klasör dönüşümünde aynı kök adlı dosyalar (örn. `rapor.docx` ve `rapor.odt`) kaynak uzantısıyla (`rapor_docx.pdf`, `rapor_odt.pdf`) ayrılır; kaynak dosya üzerine yazma engellenir.
 
 ## Geliştirme ve Testler
 

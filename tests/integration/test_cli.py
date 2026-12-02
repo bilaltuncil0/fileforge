@@ -124,3 +124,29 @@ def test_convert_docx_to_pdf(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     assert detect_format(output).format == "pdf"
     assert output.read_bytes().startswith(b"%PDF")
+
+
+def test_convert_directory_stem_collision_preserves_extensions(tmp_path: Path) -> None:
+    source_dir = tmp_path / "karisik"
+    source_dir.mkdir()
+    _make_png(source_dir / "rapor.png")
+    Image.new("RGB", (10, 10), (10, 200, 10)).save(source_dir / "rapor.webp", "WEBP")
+    _make_png(source_dir / "tek.png")
+    out_dir = tmp_path / "cikti"
+
+    result = runner.invoke(app, ["convert", str(source_dir), "--to", "jpg", "-o", str(out_dir)])
+    assert result.exit_code == 0, result.output
+    assert sorted(p.name for p in out_dir.iterdir()) == [
+        "rapor_png.jpg",
+        "rapor_webp.jpg",
+        "tek.jpg",
+    ]
+
+
+def test_convert_refuses_to_overwrite_source(tmp_path: Path) -> None:
+    lying = _make_png(tmp_path / "foto.jpg")
+    original = lying.read_bytes()
+    result = runner.invoke(app, ["convert", str(lying), "--to", "jpg"])
+    assert result.exit_code == 1
+    assert "üzerine yazamaz" in result.output
+    assert lying.read_bytes() == original

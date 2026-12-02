@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw
 
 from fileforge.adapters.poppler_pdf import PopplerPdfAdapter
 from fileforge.core.detection import detect_format
+from fileforge.core.exceptions import ConversionError, FileForgeError
 
 pytestmark = pytest.mark.skipif(
     shutil.which("pdftoppm") is None, reason="poppler-utils (pdftoppm) kurulu değil"
@@ -74,3 +75,11 @@ def test_single_page_pdf_backward_compatible(tmp_path: Path) -> None:
     assert not outcome.is_multi
     assert outcome.produced == destination
     assert destination.is_file()
+
+
+def test_corrupt_pdf_raises_fileforge_error(tmp_path: Path) -> None:
+    broken = tmp_path / "bozuk.pdf"
+    broken.write_bytes(b"%PDF-1.4\n1 0 obj\n<< /Broken >>\n%%EOF\n")
+    with pytest.raises(ConversionError) as exc_info:
+        PopplerPdfAdapter().convert(broken, tmp_path / "out.png", "pdf", "png")
+    assert isinstance(exc_info.value, FileForgeError)

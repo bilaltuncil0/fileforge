@@ -5,10 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import filetype
+import pytest
 from PIL import Image
 
 from fileforge.adapters.pillow_img import PillowImageAdapter
 from fileforge.core.detection import detect_format
+from fileforge.core.exceptions import ConversionError, FileForgeError
 from fileforge.core.models import Fidelity
 
 
@@ -51,3 +53,32 @@ def test_fidelity_labels_are_honest() -> None:
     assert pairs[("jpg", "png")] is Fidelity.LOSSLESS
     assert pairs[("png", "pdf")] is Fidelity.HIGH
     assert ("png", "png") not in pairs
+
+
+def test_corrupt_image_raises_fileforge_error(tmp_path: Path) -> None:
+    broken = tmp_path / "bozuk.png"
+    broken.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRbozuk")
+    with pytest.raises(ConversionError) as exc_info:
+        PillowImageAdapter().convert(broken, tmp_path / "out.jpg", "png", "jpg")
+    assert isinstance(exc_info.value, FileForgeError)
+
+
+def test_cmyk_to_png_and_rgba_to_tiff_preserve_alpha(tmp_path: Path) -> None:
+    adapter = PillowImageAdapter()
+
+    cmyk_tif = tmp_path / "cmyk.tiff"
+    Image.new("CMYK", (12, 12), (0, 200, 180, 10)).save(cmyk_tif, "TIFF")
+    png_out = tmp_path / "from_cmyk.png"
+    adapter.convert(cmyk_tif, png_out, "tiff", "png")
+    assert detect_format(png_out).format == "png"
+    with Image.open(png_out) as converted:
+        assert converted.mode == "RGB"
+
+    rgba_png = tmp_path / "alpha.png"
+    Image.new("RGBA", (10, 10), (15, 45, 90, 128)).save(rgba_png, "PNG")
+    tiff_out = tmp_path / "alpha.tiff"
+    adapter.convert(rgba_png, tiff_out, "png", "tiff")
+    assert detect_format(tiff_out).format == "tiff"
+    with Image.open(tiff_out) as tiff_img:
+        assert tiff_img.mode == "RGBA"
+        assert tiff_img.getpixel((0, 0))[3] == 128

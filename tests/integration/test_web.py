@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import io
 import shutil
+import tempfile
 import zipfile
+from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -69,7 +72,7 @@ def test_doctor_endpoint(client: TestClient) -> None:
     response = client.get("/api/doctor")
     assert response.status_code == 200
     payload = response.json()
-    assert payload["version"] == "0.2.0"
+    assert payload["version"] == "0.3.0"
     assert payload["max_upload_mb"] == 100
     engines = {engine["adapter"]: engine for engine in payload["engines"]}
     assert set(engines) == {"pillow", "libreoffice", "poppler", "ffmpeg", "pandoc"}
@@ -147,3 +150,51 @@ def test_upload_size_limit_enforced() -> None:
         data={"to": "jpg"},
     )
     assert response.status_code == 413
+
+
+def test_convert_unexpected_error_cleans_up_job_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_mkdtemp = tempfile.mkdtemp
+
+    def _mkdtemp_in_tmp(prefix: str = "tmp") -> str:
+        return real_mkdtemp(prefix=prefix, dir=tmp_path)
+
+    def _boom(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        raise RuntimeError("beklenmedik hata")
+
+    monkeypatch.setattr("fileforge.interfaces.web.tempfile.mkdtemp", _mkdtemp_in_tmp)
+    monkeypatch.setattr("fileforge.core.converter.ConversionService.convert", _boom)
+
+    failing_client = TestClient(create_app(), raise_server_exceptions=False)
+    response = failing_client.post(
+        "/api/convert",
+        files={"file": ("gorunum.png", _png_bytes(), "image/png")},
+        data={"to": "jpg"},
+    )
+    assert response.status_code == 500
+    assert list(tmp_path.glob("fileforge-convert-*")) == []
+
+
+def test_convert_turkish_filename_content_disposition(client: TestClient) -> None:
+    response = client.post(
+        "/api/convert",
+        files={"file": ("türkçe_görsel.png", _png_bytes(), "image/png")},
+        data={"to": "jpg"},
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/jpeg"
+    assert response.content.startswith(b"\xff\xd8\xff")
+    disposition = response.headers.get("content-disposition", "")
+    expected_encoded = quote("türkçe_görsel.jpg", safe="").lower()
+    assert f"filename*=utf-8''{expected_encoded}" in disposition.lower()
+
+
+def test_convert_misnamed_extension_succeeds_in_web(client: TestClient) -> None:
+    response = client.post(
+        "/api/convert",
+        files={"file": ("foto.jpg", _png_bytes(), "image/png")},
+        data={"to": "jpg"},
+    )
+    assert response.status_code == 200
+    assert response.content.startswith(b"\xff\xd8\xff")

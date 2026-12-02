@@ -133,11 +133,10 @@ EXTENSION_TO_FORMAT: dict[str, str] = {
     "rst": "rst",
 }
 
-# Uzantıya yalnızca bu genel konteyner MIME'ları için izin verilir.
+# Uzantıya yalnızca ikili/OLE konteyner MIME'ları için son çare izin verilir;
+# ZIP tabanlı formatlar (OOXML/ODF/EPUB) _detect_container içinde doğrulanmalıdır.
 _AMBIGUOUS_CONTAINER_MIMES = {
-    "application/zip",
     "application/x-ole-storage",
-    "application/x-zip-compressed",
     "application/octet-stream",
 }
 
@@ -154,6 +153,8 @@ _OOXML_MARKERS = {
 }
 
 _SNIFF_BYTES = 8192
+_TEXT_HINT_BYTES = 1024
+_MAX_ZIP_MIMETYPE_BYTES = 256
 
 
 def normalize_format(name: str) -> str:
@@ -212,9 +213,14 @@ def _detect_container(path: Path) -> tuple[str, str] | None:
         with zipfile.ZipFile(path) as archive:
             names = archive.namelist()
             if "mimetype" in names:
-                raw = archive.read("mimetype").decode("ascii", errors="ignore").strip()
-                if raw in MIME_TO_FORMAT:
-                    return MIME_TO_FORMAT[raw], raw
+                info = archive.getinfo("mimetype")
+                if info.file_size <= _MAX_ZIP_MIMETYPE_BYTES:
+                    with archive.open(info) as member:
+                        raw_bytes = member.read(_MAX_ZIP_MIMETYPE_BYTES + 1)
+                    if len(raw_bytes) <= _MAX_ZIP_MIMETYPE_BYTES:
+                        raw = raw_bytes.decode("ascii", errors="ignore").strip()
+                        if raw in MIME_TO_FORMAT:
+                            return MIME_TO_FORMAT[raw], raw
             suffix_mime = _ODF_MIMETYPE_BY_SUFFIX.get(path.suffix.lower())
             for marker, fmt in _OOXML_MARKERS.items():
                 if any(name.startswith(marker) for name in names):
@@ -240,7 +246,8 @@ def _detect_text_format(path: Path) -> str:
     if suffix in {"html", "htm"}:
         return "html"
     try:
-        sample = path.read_bytes()[:1024].lstrip().lower()
+        with path.open("rb") as handle:
+            sample = handle.read(_TEXT_HINT_BYTES).lstrip().lower()
     except OSError:
         sample = b""
     if sample.startswith(b"<!doctype html") or sample.startswith(b"<html"):
@@ -251,7 +258,8 @@ def _detect_text_format(path: Path) -> str:
 def _looks_like_text(path: Path) -> bool:
     """İçeriği UTF-8 metin gibi görünüyor mu?"""
     try:
-        sample = path.read_bytes()[:_SNIFF_BYTES]
+        with path.open("rb") as handle:
+            sample = handle.read(_SNIFF_BYTES)
     except OSError:
         return False
     if not sample:
@@ -260,6 +268,13 @@ def _looks_like_text(path: Path) -> bool:
         return False
     try:
         sample.decode("utf-8")
-    except UnicodeDecodeError:
+    except UnicodeDecodeError as exc:
+        # Tampon sınırında (8192 byte) bölünmüş çok-baytlı UTF-8 karakterini kırp.
+        if len(sample) == _SNIFF_BYTES and exc.reason == "unexpected end of data" and exc.start > 0:
+            try:
+                sample[: exc.start].decode("utf-8")
+            except UnicodeDecodeError:
+                return False
+            return True
         return False
     return True

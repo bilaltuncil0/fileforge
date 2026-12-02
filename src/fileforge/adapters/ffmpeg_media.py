@@ -39,10 +39,27 @@ _AUDIO_CODECS: dict[str, list[str]] = {
     "m4a": ["-c:a", "aac", "-b:a", "192k"],
 }
 
+_H264_CODEC = [
+    "-vf",
+    "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+    "-c:v",
+    "libx264",
+    "-pix_fmt",
+    "yuv420p",
+    "-preset",
+    "medium",
+    "-crf",
+    "23",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "192k",
+]
+
 _VIDEO_CODECS: dict[str, list[str]] = {
-    "mp4": ["-c:v", "libx264", "-preset", "medium", "-crf", "23", "-c:a", "aac", "-b:a", "192k"],
-    "mkv": ["-c:v", "libx264", "-preset", "medium", "-crf", "23", "-c:a", "aac", "-b:a", "192k"],
-    "mov": ["-c:v", "libx264", "-preset", "medium", "-crf", "23", "-c:a", "aac", "-b:a", "192k"],
+    "mp4": _H264_CODEC,
+    "mkv": _H264_CODEC,
+    "mov": _H264_CODEC,
     "webm": ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-c:a", "libopus"],
 }
 

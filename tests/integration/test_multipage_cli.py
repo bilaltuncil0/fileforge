@@ -105,3 +105,30 @@ def test_cli_docx_to_png_chain(tmp_path: Path) -> None:
     assert "rota=docx -> pdf -> png" in result.output
     assert destination.is_file()
     assert detect_format(destination).format == "png"
+
+
+def test_cli_multipage_pdf_to_jpg_chain_all_pages(tmp_path: Path) -> None:
+    pdf = _make_pdf(tmp_path / "cok.pdf", 3)
+    archive_path = tmp_path / "jpg_sayfalar.zip"
+    result = runner.invoke(app, ["convert", str(pdf), "--to", "jpg", "-o", str(archive_path)])
+    assert result.exit_code == 0, result.output
+    assert "rota=pdf -> png -> jpg" in result.output
+    with zipfile.ZipFile(archive_path) as archive:
+        assert sorted(archive.namelist()) == [
+            "page-001.jpg",
+            "page-002.jpg",
+            "page-003.jpg",
+        ]
+        assert all(archive.read(name).startswith(b"\xff\xd8\xff") for name in archive.namelist())
+
+
+def test_cli_multipage_pdf_to_jpg_first_page_only(tmp_path: Path) -> None:
+    pdf = _make_pdf(tmp_path / "cok.pdf", 3)
+    destination = tmp_path / "ilk.jpg"
+    result = runner.invoke(
+        app,
+        ["convert", str(pdf), "--to", "jpg", "-o", str(destination), "--first-page-only"],
+    )
+    assert result.exit_code == 0, result.output
+    assert destination.is_file()
+    assert detect_format(destination).format == "jpg"

@@ -84,3 +84,26 @@ def test_unreadable_format_raises(tmp_path: Path) -> None:
 def test_missing_file_raises(tmp_path: Path) -> None:
     with pytest.raises(InvalidInputError):
         detect_format(tmp_path / "yok.png")
+
+
+def test_text_sniffing_handles_split_utf8_at_8192_boundary(tmp_path: Path) -> None:
+    # 8191 ASCII baytından hemen sonra 2 baytlık 'ğ' karakteri tam tampon sınırında bölünür.
+    note = tmp_path / "sinir.txt"
+    content = ("a" * 8191) + "ğşüçöı devam eden Türkçe metin\n"
+    note.write_text(content, encoding="utf-8")
+    detected = detect_format(note)
+    assert detected.format == "txt"
+    assert detected.method == "text-sniff"
+
+
+def test_zip_oversized_mimetype_is_ignored_and_corrupt_zip_safe(tmp_path: Path) -> None:
+    oversized = tmp_path / "sahte.bin"
+    with zipfile.ZipFile(oversized, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("mimetype", "application/vnd.oasis.opendocument.text" + (" " * 512))
+    with pytest.raises(UnsupportedFormatError):
+        detect_format(oversized)
+
+    corrupt = tmp_path / "bozuk.odt"
+    corrupt.write_bytes(b"PK\x03\x04\x14\x00\x00\x00bozuk-zip-govdesi")
+    with pytest.raises(UnsupportedFormatError):
+        detect_format(corrupt)

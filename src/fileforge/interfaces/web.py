@@ -20,6 +20,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from fileforge import __version__
 from fileforge.core.converter import ConversionService
@@ -150,7 +151,7 @@ def create_app(
         job_dir = Path(tempfile.mkdtemp(prefix="fileforge-inspect-"))
         try:
             saved = await _save_upload(file, job_dir, limit_bytes)
-            detected, routes = service.inspect(saved)
+            detected, routes = await run_in_threadpool(service.inspect, saved)
         except HTTPException:
             raise
         except FileForgeError as exc:
@@ -192,9 +193,12 @@ def create_app(
 
         job_dir = Path(tempfile.mkdtemp(prefix="fileforge-convert-"))
         try:
-            saved = await _save_upload(file, job_dir, limit_bytes)
-            destination = job_dir / f"{saved.stem}.{target}"
-            result = service.convert(
+            in_dir = job_dir / "in"
+            in_dir.mkdir()
+            saved = await _save_upload(file, in_dir, limit_bytes)
+            destination = job_dir / "out" / f"{saved.stem}.{target}"
+            result = await run_in_threadpool(
+                service.convert,
                 saved,
                 target,
                 destination,
@@ -207,6 +211,9 @@ def create_app(
         except FileForgeError as exc:
             shutil.rmtree(job_dir, ignore_errors=True)
             raise HTTPException(status_code=_error_status(exc), detail=str(exc)) from exc
+        except Exception:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise
 
         output = result.output
         if output is None or not output.is_file():

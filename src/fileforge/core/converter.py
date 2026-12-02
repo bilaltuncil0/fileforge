@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 
 from fileforge.core.detection import detect_format, normalize_format
-from fileforge.core.exceptions import ConversionError, UnsupportedFormatError
+from fileforge.core.exceptions import ConversionError
 from fileforge.core.models import (
     ConversionOutcome,
     ConversionResult,
@@ -17,6 +17,18 @@ from fileforge.core.models import (
 )
 from fileforge.core.router import Router
 from fileforge.runtime.sandbox import JobSandbox
+
+
+def _ensure_no_overwrite(source: Path, destination: Path) -> None:
+    """Kaynak dosya ile hedef yol aynı gerçek dosyayı gösteriyorsa işlemi engeller."""
+    if source.resolve() == destination.resolve():
+        raise ConversionError(f"Hedef yol kaynak dosyanın üzerine yazamaz: {destination}")
+
+
+def _validate_outputs(adapter_name: str, source: Path, outputs: tuple[Path, ...]) -> None:
+    for produced in outputs:
+        if not produced.is_file():
+            raise ConversionError(f"{adapter_name} çıktı üretmedi: {source.name}")
 
 
 class ConversionService:
@@ -43,7 +55,7 @@ class ConversionService:
         first_page_only: bool = False,
         package_multi: bool = False,
     ) -> ConversionResult:
-        """Dosyayı (gerekirse zincirleme) dönüştürür ve çıktıyı teslim eder."""
+        """Dosyayı (gerekirse çok adımlı fan-out zinciriyle) dönüştürür ve teslim eder."""
         source = Path(source).expanduser()
         destination = Path(destination).expanduser()
         target = normalize_format(target)
@@ -51,34 +63,66 @@ class ConversionService:
         detected = detect_format(source)
         route = self._router.find_route(detected.format, target)
 
+        if not (package_multi or destination.suffix.lower() == ".zip"):
+            planned = (
+                destination / f"{source.stem}.{target}"
+                if (destination.is_dir() or destination.suffix == "")
+                else destination
+            )
+            _ensure_no_overwrite(source, planned)
+
         sandbox = JobSandbox()
         with sandbox:
-            current = source
-            final_outcome: ConversionOutcome | None = None
+            current_files: tuple[Path, ...] = (source,)
+            last_message = ""
             for index, step in enumerate(route.steps):
-                is_last = index == len(route.steps) - 1
-                scratch = sandbox.child(f"step-{index + 1:02d}.{step.pair.target}")
-                outcome = step.adapter.convert(
-                    current,
-                    scratch,
-                    step.pair.source,
-                    step.pair.target,
-                    first_page_only=first_page_only if is_last else True,
-                )
-                produced = outcome.produced
-                if not produced.is_file():
-                    raise UnsupportedFormatError(
-                        f"{step.adapter.name} çıktı üretmedi: {source.name}"
+                if len(current_files) == 1:
+                    scratch = sandbox.child(f"step-{index + 1:02d}.{step.pair.target}")
+                    outcome = step.adapter.convert(
+                        current_files[0],
+                        scratch,
+                        step.pair.source,
+                        step.pair.target,
+                        first_page_only=first_page_only,
                     )
-                if not is_last and outcome.is_multi:
-                    raise ConversionError(
-                        "Zincirde ara adım çoklu çıktı üretti; bu kombinasyon desteklenmiyor"
-                    )
-                current = produced
-                final_outcome = outcome
+                    _validate_outputs(step.adapter.name, source, outcome.outputs)
+                    current_files = outcome.outputs
+                    last_message = outcome.message
+                    continue
 
-            if final_outcome is None:  # pragma: no cover - Route boş olamaz
+                next_files: list[Path] = []
+                seen_names: set[str] = set()
+                for item_index, item in enumerate(current_files, start=1):
+                    item_dir = sandbox.child(f"step-{index + 1:02d}-{item_index:04d}")
+                    item_dir.mkdir()
+                    base_stem = Path(item.stem).name
+                    if base_stem in seen_names or base_stem in {"", ".", ".."}:
+                        base_stem = f"page-{item_index:03d}"
+                    seen_names.add(base_stem)
+                    scratch = item_dir / f"{base_stem}.{step.pair.target}"
+                    outcome = step.adapter.convert(
+                        item,
+                        scratch,
+                        step.pair.source,
+                        step.pair.target,
+                        first_page_only=first_page_only,
+                    )
+                    _validate_outputs(step.adapter.name, source, outcome.outputs)
+                    next_files.extend(outcome.outputs)
+                    last_message = outcome.message
+                current_files = tuple(next_files)
+
+            if not current_files:  # pragma: no cover - Route boş olamaz
                 raise ConversionError("Dönüşüm adımı yürütülmedi")
+
+            if len(current_files) == 1:
+                final_outcome = ConversionOutcome(produced=current_files[0], message=last_message)
+            else:
+                final_outcome = ConversionOutcome(
+                    produced=current_files[0],
+                    extra_outputs=current_files[1:],
+                    message=f"{last_message}; {len(current_files)} çıktı",
+                )
 
             output, outputs, archive = self._deliver(
                 source=source,
@@ -91,7 +135,7 @@ class ConversionService:
         engines = "+".join(route.engines)
         message = f"girdi MIME={detected.mime} ({detected.method}); {final_outcome.message}"
         if archive:
-            message += f"; {len(outputs)} sayfa ZIP arşivinde"
+            message += f"; {len(final_outcome.outputs)} sayfa ZIP arşivinde"
 
         return ConversionResult(
             success=True,
@@ -125,6 +169,7 @@ class ConversionService:
                     if destination.suffix.lower() == ".zip"
                     else destination.with_suffix(".zip")
                 )
+                _ensure_no_overwrite(source, archive_path)
                 archive_path.parent.mkdir(parents=True, exist_ok=True)
                 self._write_archive(outcome.outputs, archive_path)
                 return archive_path, [archive_path], True
@@ -137,6 +182,7 @@ class ConversionService:
             delivered: list[Path] = []
             for produced in outcome.outputs:
                 final_path = out_dir / Path(produced.name).name
+                _ensure_no_overwrite(source, final_path)
                 shutil.move(str(produced), str(final_path))
                 delivered.append(final_path)
             return out_dir, delivered, False
@@ -145,6 +191,7 @@ class ConversionService:
             final_path = destination / f"{source.stem}.{target}"
         else:
             final_path = destination
+        _ensure_no_overwrite(source, final_path)
         final_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(outcome.produced), str(final_path))
         return final_path, [final_path], False

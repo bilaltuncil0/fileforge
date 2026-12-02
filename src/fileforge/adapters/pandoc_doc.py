@@ -73,6 +73,7 @@ class PandocDocAdapter(BinaryEngineMixin):
             )
         command = [
             "pandoc",
+            "--sandbox",
             str(source),
             "-f",
             reader,

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -61,3 +63,35 @@ def test_sandbox_child_blocks_traversal() -> None:
             sandbox.child("../kacis.txt")
         safe = sandbox.child("guvenli.txt")
         assert safe.parent == sandbox.path
+
+
+def test_timeout_kills_child_process_group(tmp_path: Path) -> None:
+    if os.name != "posix":
+        pytest.skip("POSIX süreç grubu testi")
+    pid_file = tmp_path / "child.pid"
+    script = (
+        "import pathlib, subprocess, sys, time; "
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(10)']); "
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid)); "
+        "time.sleep(10)"
+    )
+    with pytest.raises(ConversionTimeoutError):
+        run([sys.executable, "-c", script], timeout=0.3)
+
+    if pid_file.exists():
+        child_pid = int(pid_file.read_text())
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            try:
+                os.kill(child_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail(f"Yetim alt süreç {child_pid} hâlâ yaşıyor")
+
+
+def test_large_output_capture_is_bounded() -> None:
+    completed = run([sys.executable, "-c", "print('A' * 120000 + 'SON')"])
+    assert len(completed.stdout.encode("utf-8")) <= 64 * 1024
+    assert completed.stdout.strip().endswith("SON")

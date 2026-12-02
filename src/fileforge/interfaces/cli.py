@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
 from typing import Annotated
 
@@ -47,6 +48,32 @@ def main(
 
 def _default_destination(source: Path, target: str) -> Path:
     return source.with_suffix(f".{target}")
+
+
+def _directory_destination(
+    *,
+    item: Path,
+    out_dir: Path,
+    target: str,
+    package_multi: bool,
+    collides: bool,
+    used: set[Path],
+) -> Path:
+    if not collides and not package_multi:
+        candidate = out_dir / f"{item.stem}.{target}"
+        if candidate not in used:
+            used.add(candidate)
+            return out_dir
+    ext = item.suffix.lstrip(".")
+    base = f"{item.stem}_{ext}" if (collides and ext) else item.stem
+    suffix = ".zip" if package_multi else f".{target}"
+    candidate = out_dir / f"{base}{suffix}"
+    counter = 2
+    while candidate in used:
+        candidate = out_dir / f"{base}_{counter}{suffix}"
+        counter += 1
+    used.add(candidate)
+    return candidate
 
 
 def _print_result(result: ConversionResult) -> None:
@@ -119,11 +146,21 @@ def convert(
         if not files:
             typer.echo(f"Klasörde dosya yok: {source_path}", err=True)
             raise typer.Exit(code=1)
+        stem_counts = Counter(p.stem for p in files)
+        used_destinations: set[Path] = set()
         ok = 0
         failed = 0
         for item in files:
+            item_dest = _directory_destination(
+                item=item,
+                out_dir=out_dir,
+                target=target,
+                package_multi=package_multi,
+                collides=stem_counts[item.stem] > 1,
+                used=used_destinations,
+            )
             try:
-                result = _run(item, out_dir)
+                result = _run(item, item_dest)
             except FileForgeError as exc:
                 failed += 1
                 typer.echo(f"[HATA] {item.name}: {exc}", err=True)

@@ -1,4 +1,4 @@
-# FileForge — Mimari Sözleşme ve Geliştirme Kuralları (Faz 2 / v0.2.0)
+# FileForge — Mimari Sözleşme ve Geliştirme Kuralları (v0.3.0)
 
 ## Amaç
 Yerel, güvenli, eklenti tabanlı (plugin-based) ve genişletilebilir evrensel dosya dönüştürücü.
