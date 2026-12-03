@@ -14,6 +14,7 @@ from PIL import Image
 from typer.testing import CliRunner
 
 from fileforge.core.detection import detect_format
+from fileforge.core.registry import build_default_registry
 from fileforge.interfaces.cli import _render_table, app
 
 runner = CliRunner()
@@ -81,7 +82,15 @@ def test_doctor_lists_ocr_engine() -> None:
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
     assert "tesseract" in result.output
-    assert "sudo apt install tesseract-ocr" in result.output
+    row = next(line for line in result.output.splitlines() if line.startswith("tesseract "))
+    if "EKSIK" in row:
+        assert "sudo apt install tesseract-ocr" in row
+    else:
+        assert "kurulu" in row
+    hints = {
+        status.adapter: status.install_hint for status in build_default_registry().engine_statuses()
+    }
+    assert hints["tesseract"] == "sudo apt install tesseract-ocr"
 
 
 def test_formats_lists_ocr_pairs() -> None:

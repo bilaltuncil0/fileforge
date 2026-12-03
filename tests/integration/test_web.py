@@ -14,6 +14,8 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from fileforge.core.exceptions import PathTraversalError
+from fileforge.core.models import ConversionOutcome, ConversionPair, Fidelity
+from fileforge.core.registry import AdapterRegistry
 from fileforge.interfaces.web import create_app
 
 
@@ -107,6 +109,46 @@ def _docx_bytes() -> bytes:
 @pytest.fixture()
 def client() -> TestClient:
     return TestClient(create_app())
+
+
+class TxtEngineAdapter:
+    """TXT teslimini harici motora bağımlı olmadan test eden sahte adaptör."""
+
+    name = "faketxt"
+    engine = "faketxt"
+    install_hint = "pip install faketxt"
+
+    def __init__(self, pages: int = 1) -> None:
+        self.pages = pages
+
+    def is_available(self) -> bool:
+        return True
+
+    def supported_pairs(self) -> list[ConversionPair]:
+        return [
+            ConversionPair(source="png", target="txt", fidelity=Fidelity.LOSSY, engine=self.name)
+        ]
+
+    def convert(
+        self,
+        source: Path,
+        destination: Path,
+        source_format: str,
+        target_format: str,
+        *,
+        first_page_only: bool = False,
+    ) -> ConversionOutcome:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if self.pages == 1:
+            destination.write_text("çıkarılan metin\n", encoding="utf-8")
+            return ConversionOutcome(produced=destination)
+
+        produced: list[Path] = []
+        for page in range(1, self.pages + 1):
+            path = destination.parent / f"sayfa-{page:03d}{destination.suffix}"
+            path.write_text(f"sayfa {page}\n", encoding="utf-8")
+            produced.append(path)
+        return ConversionOutcome(produced=produced[0], extra_outputs=tuple(produced[1:]))
 
 
 def test_index_serves_turkish_ui(client: TestClient) -> None:
@@ -425,15 +467,30 @@ def test_convert_engine_filter_rejects_unreachable_route(client: TestClient) -> 
     assert "yokboylemotor" in response.json()["detail"]
 
 
-def test_convert_txt_target_returns_text_file(client: TestClient) -> None:
-    response = client.post(
+def test_convert_txt_target_uses_target_media_type() -> None:
+    app_client = TestClient(create_app(registry=AdapterRegistry([TxtEngineAdapter()])))
+    response = app_client.post(
         "/api/convert",
-        files={"file": ("not.md", "# Başlık\n\nmetin", "text/markdown")},
+        files={"file": ("taranmis.png", _png_bytes(), "image/png")},
         data={"to": "txt"},
     )
-    assert response.status_code == 200
+    assert response.status_code == 200, response.text
     assert response.headers["content-type"].startswith("text/plain")
-    assert "not.txt" in response.headers.get("content-disposition", "")
+    assert "taranmis.txt" in response.headers.get("content-disposition", "")
+
+
+def test_convert_single_source_multipage_output_is_zipped() -> None:
+    app_client = TestClient(create_app(registry=AdapterRegistry([TxtEngineAdapter(pages=3)])))
+    response = app_client.post(
+        "/api/convert",
+        files={"file": ("taranmis.png", _png_bytes(), "image/png")},
+        data={"to": "txt"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/zip"
+    assert "taranmis.zip" in response.headers.get("content-disposition", "")
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert sorted(archive.namelist()) == ["sayfa-001.txt", "sayfa-002.txt", "sayfa-003.txt"]
 
 
 @pytest.mark.skipif(shutil.which("pdftoppm") is None, reason="Poppler kurulu değil")
