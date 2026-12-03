@@ -23,6 +23,55 @@ def _png_bytes() -> bytes:
     return buffer.getvalue()
 
 
+def _png_pair() -> list[tuple[str, bytes, str]]:
+    first = io.BytesIO()
+    Image.new("RGB", (24, 18), (20, 140, 90)).save(first, "PNG")
+    second = io.BytesIO()
+    Image.new("RGB", (24, 18), (200, 30, 30)).save(second, "PNG")
+    return [
+        ("bir.png", first.getvalue(), "image/png"),
+        ("iki.png", second.getvalue(), "image/png"),
+    ]
+
+
+def _ocr_sample_png(text: str = "FILEFORGE") -> bytes | None:
+    """OCR denemesi için yazı tipi bulunursa metinli PNG baytları üretir."""
+    from PIL import ImageDraw, ImageFont
+
+    font_file = next(
+        (
+            candidate
+            for candidate in (
+                Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+                Path("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
+            )
+            if candidate.is_file()
+        ),
+        None,
+    )
+    if font_file is None:
+        return None
+    image = Image.new("RGB", (900, 220), "white")
+    draw = ImageDraw.Draw(image)
+    draw.text((40, 70), text, font=ImageFont.truetype(str(font_file), 72), fill="black")
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+def _multipage_pdf_bytes(pages: int) -> bytes:
+    buffer = io.BytesIO()
+    images = [Image.new("RGB", (60, 60), "white") for _ in range(pages)]
+    images[0].save(
+        buffer,
+        "PDF",
+        save_all=True,
+        append_images=images[1:],
+        resolution=72,
+    )
+    return buffer.getvalue()
+
+
 def _docx_bytes() -> bytes:
     buffer = io.BytesIO()
     content_types = (
@@ -73,12 +122,14 @@ def test_doctor_endpoint(client: TestClient) -> None:
     response = client.get("/api/doctor")
     assert response.status_code == 200
     payload = response.json()
-    assert payload["version"] == "0.3.1"
+    assert payload["version"] == "0.4.0"
     assert payload["max_upload_mb"] == 100
+    assert payload["max_upload_files"] == 25
     engines = {engine["adapter"]: engine for engine in payload["engines"]}
-    assert set(engines) == {"pillow", "libreoffice", "poppler", "ffmpeg", "pandoc"}
+    assert set(engines) == {"pillow", "libreoffice", "poppler", "ffmpeg", "pandoc", "tesseract"}
     assert engines["pillow"]["available"] is True
     assert "install_hint" in engines["ffmpeg"]
+    assert engines["tesseract"]["install_hint"] == "sudo apt install tesseract-ocr"
 
 
 def test_inspect_reports_real_format_and_routes(client: TestClient) -> None:
@@ -96,6 +147,20 @@ def test_inspect_reports_real_format_and_routes(client: TestClient) -> None:
     assert targets["jpg"]["fidelity"] == "lossy"
     assert targets["jpg"]["available"] is True
     assert "pdf" in targets
+
+
+def test_inspect_lists_ocr_targets_for_image(client: TestClient) -> None:
+    response = client.post(
+        "/api/inspect",
+        files={"file": ("taranmis.png", _png_bytes(), "image/png")},
+    )
+    assert response.status_code == 200
+    targets = {target["format"]: target for target in response.json()["targets"]}
+    assert targets["txt"]["chain"] == ["png", "txt"]
+    assert targets["txt"]["engines"] == ["tesseract"]
+    assert targets["txt"]["fidelity"] == "best-effort"
+    assert targets["md"]["chain"] == ["png", "md"]
+    assert targets["md"]["engines"] == ["tesseract"]
 
 
 def test_convert_png_to_jpg(client: TestClient) -> None:
@@ -243,3 +308,172 @@ def test_dot_only_filename_sanitized_to_dosya(client: TestClient) -> None:
     )
     assert response.status_code == 200
     assert response.json()["filename"] == "dosya.png"
+
+
+def test_convert_multiple_files_returns_single_zip(client: TestClient) -> None:
+    response = client.post(
+        "/api/convert",
+        files=[("files", item) for item in _png_pair()],
+        data={"to": "jpg"},
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/zip"
+    disposition = response.headers.get("content-disposition", "")
+    assert "fileforge-jpg-2dosya.zip" in disposition
+
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert sorted(archive.namelist()) == ["bir/bir.jpg", "iki/iki.jpg"]
+        assert archive.read("bir/bir.jpg").startswith(b"\xff\xd8\xff")
+        assert archive.read("iki/iki.jpg").startswith(b"\xff\xd8\xff")
+
+
+def test_convert_single_file_still_returns_plain_file(client: TestClient) -> None:
+    response = client.post(
+        "/api/convert",
+        files=[("files", ("gorunum.png", _png_bytes(), "image/png"))],
+        data={"to": "jpg"},
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/jpeg"
+    assert "zip" not in response.headers.get("content-disposition", "").lower()
+
+
+def test_convert_duplicate_filenames_do_not_collide_in_zip(client: TestClient) -> None:
+    payload = _png_pair()
+    response = client.post(
+        "/api/convert",
+        files=[
+            ("files", ("foto.png", payload[0][1], payload[0][2])),
+            ("files", ("foto.png", payload[1][1], payload[1][2])),
+        ],
+        data={"to": "jpg"},
+    )
+    assert response.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        names = sorted(archive.namelist())
+        assert len(names) == 2
+        assert len(set(names)) == 2
+        assert all(name.startswith("foto/") for name in names)
+
+
+def test_convert_batch_failure_names_offending_file(client: TestClient) -> None:
+    response = client.post(
+        "/api/convert",
+        files=[
+            ("files", ("bir.png", _png_bytes(), "image/png")),
+            ("files", ("bozuk.bin", b"\x00\x01\x02\xff\xfe\x00\x13", "application/octet-stream")),
+        ],
+        data={"to": "jpg"},
+    )
+    assert response.status_code == 415
+    assert "bozuk.bin" in response.json()["detail"]
+
+
+def test_convert_without_files_rejected(client: TestClient) -> None:
+    response = client.post("/api/convert", data={"to": "jpg"})
+    assert response.status_code == 400
+    assert "dosya" in response.json()["detail"]
+
+
+def test_convert_file_count_limit_enforced() -> None:
+    limited = TestClient(create_app(max_upload_files=2))
+    payload = _png_pair()
+    response = limited.post(
+        "/api/convert",
+        files=[
+            ("files", payload[0]),
+            ("files", payload[1]),
+            ("files", ("ucuncu.png", payload[0][1], "image/png")),
+        ],
+        data={"to": "jpg"},
+    )
+    assert response.status_code == 400
+    assert "2" in response.json()["detail"]
+
+
+def test_convert_size_limit_applies_per_file_in_batch() -> None:
+    limited = TestClient(create_app(max_upload_mb=1))
+    oversized = b"0" * (2 * 1024 * 1024)
+    response = limited.post(
+        "/api/convert",
+        files=[
+            ("files", ("kucuk.png", _png_bytes(), "image/png")),
+            ("files", ("buyuk.png", oversized, "image/png")),
+        ],
+        data={"to": "jpg"},
+    )
+    assert response.status_code == 413
+
+
+def test_convert_cross_site_batch_blocked(client: TestClient) -> None:
+    response = client.post(
+        "/api/convert",
+        headers={"Sec-Fetch-Site": "cross-site"},
+        files=[("files", item) for item in _png_pair()],
+        data={"to": "jpg"},
+    )
+    assert response.status_code == 403
+
+
+def test_convert_engine_filter_rejects_unreachable_route(client: TestClient) -> None:
+    response = client.post(
+        "/api/convert",
+        files={"file": ("gorunum.png", _png_bytes(), "image/png")},
+        data={"to": "jpg", "engines": "yokboylemotor"},
+    )
+    assert response.status_code == 415
+    assert "yokboylemotor" in response.json()["detail"]
+
+
+def test_convert_txt_target_returns_text_file(client: TestClient) -> None:
+    response = client.post(
+        "/api/convert",
+        files={"file": ("not.md", "# Başlık\n\nmetin", "text/markdown")},
+        data={"to": "txt"},
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/plain")
+    assert "not.txt" in response.headers.get("content-disposition", "")
+
+
+@pytest.mark.skipif(shutil.which("pdftoppm") is None, reason="Poppler kurulu değil")
+def test_convert_multipage_pdf_returns_zip(client: TestClient) -> None:
+    response = client.post(
+        "/api/convert",
+        files={"file": ("sunum.pdf", _multipage_pdf_bytes(2), "application/pdf")},
+        data={"to": "png"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/zip"
+    assert "sunum.zip" in response.headers.get("content-disposition", "")
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert sorted(archive.namelist()) == ["page-001.png", "page-002.png"]
+
+
+@pytest.mark.skipif(shutil.which("pdftoppm") is None, reason="Poppler kurulu değil")
+def test_convert_multipage_zip_encodes_turkish_filename(client: TestClient) -> None:
+    source_name = "taranmış-çıktı.pdf"
+    expected = quote("taranmış-çıktı.zip", safe="").lower()
+    response = client.post(
+        "/api/convert",
+        files={"file": (source_name, _multipage_pdf_bytes(2), "application/pdf")},
+        data={"to": "png"},
+    )
+    assert response.status_code == 200, response.text
+    disposition = response.headers.get("content-disposition", "")
+    assert f"filename*=utf-8''{expected}" in disposition.lower()
+
+
+@pytest.mark.skipif(shutil.which("tesseract") is None, reason="Tesseract kurulu değil")
+def test_convert_image_to_txt_with_real_ocr(client: TestClient) -> None:
+    sample = _ocr_sample_png()
+    if sample is None:
+        pytest.skip("Deneme yazı tipi bulunamadı")
+    response = client.post(
+        "/api/convert",
+        files={"file": ("taranmis.png", sample, "image/png")},
+        data={"to": "txt", "engines": "tesseract", "first_page_only": "false"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/plain")
+    assert "FILEFORGE" in response.content.decode("utf-8").upper()

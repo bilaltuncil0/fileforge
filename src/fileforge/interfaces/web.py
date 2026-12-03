@@ -5,6 +5,9 @@ Güvenlik varsayılanları:
 - yükleme boyutu ``FILEFORGE_MAX_UPLOAD_MB`` (varsayılan 100 MB) ile sınırlı,
 - dosya adları ``Path(name).name`` ile temizlenir,
 - geçici iş dizinleri yanıt gönderildikten sonra ``BackgroundTask`` ile silinir.
+
+``/api/convert`` tek dosyanın yanı sıra çoklu dosyayı da kabul eder; toplam çıktı
+birden çok dosyaysa atomik yazılan tek bir ZIP arşivi döndürülür.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ import os
 import re
 import shutil
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlparse
@@ -24,7 +28,7 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from fileforge import __version__
-from fileforge.core.converter import ConversionService
+from fileforge.core.converter import ConversionService, write_named_archive
 from fileforge.core.detection import FORMAT_TO_MIME, normalize_format
 from fileforge.core.exceptions import (
     ConversionError,
@@ -40,9 +44,12 @@ from fileforge.core.router import Router
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 DEFAULT_MAX_UPLOAD_MB = 100
+DEFAULT_MAX_UPLOAD_FILES = 25
 _CHUNK_SIZE = 1024 * 1024
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
+_MULTI_ZIP_STEM = "fileforge"
+_MAX_NAME_PART = 60
 
 
 def _extract_hostname(host_header: str) -> str:
@@ -63,6 +70,16 @@ def _resolve_limit_mb(max_upload_mb: int | None) -> int:
         return DEFAULT_MAX_UPLOAD_MB
 
 
+def _resolve_max_files(max_upload_files: int | None) -> int:
+    if max_upload_files is not None:
+        return max(1, max_upload_files)
+    raw = os.environ.get("FILEFORGE_MAX_UPLOAD_FILES", str(DEFAULT_MAX_UPLOAD_FILES))
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return DEFAULT_MAX_UPLOAD_FILES
+
+
 def _sanitize_filename(name: str | None) -> str:
     cleaned = _CONTROL_CHARS.sub("_", name or "")
     cleaned = Path(cleaned.replace("\\", "/")).name.strip()
@@ -74,6 +91,64 @@ def _sanitize_filename(name: str | None) -> str:
             raise HTTPException(status_code=400, detail="Geçersiz dosya adı")
         return f"dosya.{stripped}"
     return cleaned
+
+
+def _safe_name_part(name: str | None, fallback: str) -> str:
+    """Arşiv klasörü/zip adı üretmek için kısa ve güvenli bir parça döndürür."""
+    cleaned = _CONTROL_CHARS.sub("_", name or "").replace("\\", "_").replace("/", "_").strip()
+    cleaned = cleaned.lstrip(".")[:_MAX_NAME_PART].strip()
+    return cleaned or fallback
+
+
+def _parse_engine_filter(raw: str | None) -> list[str] | None:
+    """Virgülle ayrılmış motor filtresini listeye çevirir; boşsa ``None``."""
+    if not raw or not raw.strip():
+        return None
+    names = [item.strip() for item in raw.split(",")]
+    cleaned = [name for name in names if name]
+    return cleaned or None
+
+
+def _unique_arcname(used: set[str], folder: str, filename: str) -> str:
+    """Arşiv içinde çakışmayan, güvenli bir üye adı üretir."""
+    base = Path(filename).name
+    stem, suffix = Path(base).stem, Path(base).suffix
+    counter = 1
+    while True:
+        indexed = f"{stem}-{counter}{suffix}" if counter > 1 else f"{stem}{suffix}"
+        candidate = f"{folder}/{indexed}" if folder else indexed
+        if candidate.casefold() not in used:
+            used.add(candidate.casefold())
+            return candidate
+        counter += 1
+
+
+def _plan_download(
+    groups: Sequence[tuple[str, Sequence[Path]]],
+    *,
+    target: str,
+    out_dir: Path,
+) -> tuple[Path, str]:
+    """Tek çıktıyı doğrudan, çoklu çıktıyı atomik ZIP olarak teslim planlar."""
+    outputs = [path for _, paths in groups for path in paths]
+    if not outputs:
+        raise HTTPException(status_code=500, detail="Dönüşüm çıktısı üretilemedi")
+    if len(outputs) == 1:
+        return outputs[0], FORMAT_TO_MIME[target]
+
+    multiple_sources = len(groups) > 1
+    used: set[str] = set()
+    entries: list[tuple[Path, str]] = []
+    for stem, paths in groups:
+        folder = _safe_name_part(stem, "dosya") if multiple_sources else ""
+        for path in paths:
+            entries.append((path, _unique_arcname(used, folder, path.name)))
+
+    if multiple_sources:
+        archive_path = out_dir / f"{_MULTI_ZIP_STEM}-{target}-{len(groups)}dosya.zip"
+    else:
+        archive_path = out_dir / f"{_safe_name_part(groups[0][0], 'cikti')}.zip"
+    return write_named_archive(entries, archive_path), "application/zip"
 
 
 def _error_status(exc: FileForgeError) -> int:
@@ -114,6 +189,7 @@ async def _save_upload(upload: UploadFile, directory: Path, limit_bytes: int) ->
 def create_app(
     registry: AdapterRegistry | None = None,
     max_upload_mb: int | None = None,
+    max_upload_files: int | None = None,
 ) -> FastAPI:
     """FastAPI uygulamasını (test edilebilir biçimde) oluşturur."""
     registry = registry or build_default_registry()
@@ -121,6 +197,7 @@ def create_app(
     service = ConversionService(router)
     limit_mb = _resolve_limit_mb(max_upload_mb)
     limit_bytes = limit_mb * 1024 * 1024
+    max_files = _resolve_max_files(max_upload_files)
 
     app = FastAPI(
         title="FileForge",
@@ -195,6 +272,7 @@ def create_app(
         return {
             "version": __version__,
             "max_upload_mb": limit_mb,
+            "max_upload_files": max_files,
             "engines": [status.model_dump() for status in registry.engine_statuses()],
         }
 
@@ -237,48 +315,87 @@ def create_app(
 
     @app.post("/api/convert")
     async def convert(
-        file: Annotated[UploadFile, File(description="Dönüştürülecek dosya")],
         to: Annotated[str, Form(description="Hedef format")],
         first_page_only: Annotated[bool, Form()] = False,
+        engines: Annotated[
+            str | None, Form(description="Virgülle ayrılmış motor filtresi, örn. tesseract")
+        ] = None,
+        file: Annotated[
+            UploadFile | None, File(description="Tek dosya (geriye dönük uyumlu)")
+        ] = None,
+        files: Annotated[list[UploadFile] | None, File(description="Çoklu dosya yüklemesi")] = None,
     ) -> FileResponse:
+        """Tek veya çoklu dosyayı dönüştürür; birden çok çıktıysa ZIP arşivi döndürür."""
         target = normalize_format(to)
         if target not in FORMAT_TO_MIME:
             raise HTTPException(status_code=400, detail=f"Bilinmeyen hedef format: {target}")
 
-        job_dir = Path(tempfile.mkdtemp(prefix="fileforge-convert-"))
-        try:
-            in_dir = job_dir / "in"
-            in_dir.mkdir()
-            saved = await _save_upload(file, in_dir, limit_bytes)
-            destination = job_dir / "out" / f"{saved.stem}.{target}"
-            result = await run_in_threadpool(
-                service.convert,
-                saved,
-                target,
-                destination,
-                first_page_only=first_page_only,
-                package_multi=True,
+        uploads: list[UploadFile] = list(files or [])
+        if file is not None:
+            uploads.insert(0, file)
+        if not uploads:
+            raise HTTPException(status_code=400, detail="En az bir dosya yüklenmeli")
+        if len(uploads) > max_files:
+            raise HTTPException(
+                status_code=400,
+                detail=f"En fazla {max_files} dosya yüklenebilir",
             )
+        engine_filter = _parse_engine_filter(engines)
+
+        job_dir = Path(tempfile.mkdtemp(prefix="fileforge-convert-"))
+        groups: list[tuple[str, list[Path]]] = []
+        label = ""
+        try:
+            for index, upload in enumerate(uploads, start=1):
+                label = _sanitize_filename(upload.filename)
+                in_dir = job_dir / "in" / f"{index:03d}"
+                in_dir.mkdir(parents=True, exist_ok=True)
+                saved = await _save_upload(upload, in_dir, limit_bytes)
+                out_dir = job_dir / "out" / f"{index:03d}"
+                result = await run_in_threadpool(
+                    service.convert,
+                    saved,
+                    target,
+                    out_dir,
+                    first_page_only=first_page_only,
+                    output_stem=saved.stem,
+                    engines=engine_filter,
+                )
+                produced = [item for item in result.outputs if item.is_file()]
+                if not produced:
+                    raise HTTPException(
+                        status_code=500,
+                        detail=f"Dönüşüm çıktısı üretilemedi: {label}",
+                    )
+                groups.append((saved.stem, produced))
         except HTTPException:
             shutil.rmtree(job_dir, ignore_errors=True)
             raise
         except FileForgeError as exc:
             shutil.rmtree(job_dir, ignore_errors=True)
-            raise HTTPException(status_code=_error_status(exc), detail=str(exc)) from exc
+            detail = str(exc) if len(uploads) == 1 else f"{label}: {exc}"
+            raise HTTPException(status_code=_error_status(exc), detail=detail) from exc
         except Exception:
             shutil.rmtree(job_dir, ignore_errors=True)
             raise
 
-        output = result.output
-        if output is None or not output.is_file():
+        out_dir = job_dir / "out"
+        try:
+            download, media_type = _plan_download(groups, target=target, out_dir=out_dir)
+        except HTTPException:
             shutil.rmtree(job_dir, ignore_errors=True)
-            raise HTTPException(status_code=500, detail="Dönüşüm çıktısı üretilemedi")
+            raise
+        except OSError as exc:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise HTTPException(
+                status_code=500,
+                detail=f"Arşiv oluşturulamadı: {exc}",
+            ) from exc
 
-        media_type = "application/zip" if result.is_archive else FORMAT_TO_MIME[target]
         return FileResponse(
-            output,
+            download,
             media_type=media_type,
-            filename=output.name,
+            filename=download.name,
             background=BackgroundTask(shutil.rmtree, job_dir, ignore_errors=True),
         )
 

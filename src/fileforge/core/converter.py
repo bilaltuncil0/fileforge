@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import time
 import zipfile
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from fileforge.core.detection import detect_format, normalize_format
@@ -40,6 +41,46 @@ def _validate_outputs(adapter_name: str, source: Path, outputs: tuple[Path, ...]
             raise ConversionError(f"{adapter_name} çıktı üretmedi: {source.name}")
 
 
+def _safe_arcname(arcname: str) -> str:
+    """Arşiv içi adı temizler; mutlak yol ve ``..`` kaçışlarını engeller."""
+    parts = [
+        part for part in Path(arcname.replace("\\", "/")).parts if part not in {"/", ".", ".."}
+    ]
+    if not parts:
+        raise ConversionError(f"Geçersiz arşiv üyesi: {arcname!r}")
+    return "/".join(parts)
+
+
+def write_named_archive(entries: Iterable[tuple[Path, str]], archive_path: Path) -> Path:
+    """``(dosya, arşiv içi ad)`` çiftlerini atomik olarak ZIP'e yazar.
+
+    Arşiv önce aynı dizinde geçici bir dosyaya yazılır ve ``os.replace`` ile
+    yerine alır; bu sayede yarıda kesilen yazım hedef dosyayı bozmaz.
+    """
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{archive_path.stem}-",
+        suffix=".zip.tmp",
+        dir=archive_path.parent,
+    )
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for path, arcname in entries:
+                archive.write(path, arcname=_safe_arcname(arcname))
+        os.replace(tmp_path, archive_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return archive_path
+
+
+def write_archive(paths: Iterable[Path], archive_path: Path) -> Path:
+    """Dosyaları taban adlarıyla atomik olarak ZIP'e yazar."""
+    return write_named_archive(((path, Path(path).name) for path in paths), archive_path)
+
+
 class ConversionService:
     """CLI ve Web UI tarafından paylaşılan dönüşüm servisi."""
 
@@ -65,6 +106,7 @@ class ConversionService:
         package_multi: bool = False,
         output_stem: str | None = None,
         multi_output_prefix: str | None = None,
+        engines: Sequence[str] | None = None,
     ) -> ConversionResult:
         """Dosyayı (gerekirse çok adımlı fan-out zinciriyle) dönüştürür ve teslim eder."""
         source = Path(source).expanduser()
@@ -72,7 +114,7 @@ class ConversionService:
         target = normalize_format(target)
         started = time.perf_counter()
         detected = detect_format(source)
-        route = self._router.find_route(detected.format, target)
+        route = self._router.find_route(detected.format, target, only_engines=engines)
 
         if not (package_multi or destination.suffix.lower() == ".zip"):
             effective_stem = output_stem or source.stem
@@ -226,19 +268,4 @@ class ConversionService:
 
     @staticmethod
     def _write_archive(pages: tuple[Path, ...], archive_path: Path) -> None:
-        fd, tmp_name = tempfile.mkstemp(
-            prefix=f".{archive_path.stem}-",
-            suffix=".zip.tmp",
-            dir=archive_path.parent,
-        )
-        os.close(fd)
-        tmp_path = Path(tmp_name)
-        try:
-            with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                for page in pages:
-                    # Dosya adı enjeksiyonunu engelle: yalnızca taban adı arşivlenir.
-                    archive.write(page, arcname=Path(page.name).name)
-            os.replace(tmp_path, archive_path)
-        except BaseException:
-            tmp_path.unlink(missing_ok=True)
-            raise
+        write_archive(pages, archive_path)

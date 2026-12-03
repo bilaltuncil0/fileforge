@@ -63,7 +63,8 @@ class PopplerPdfAdapter:
             )
             if not destination.is_file() or destination.stat().st_size == 0:
                 raise ConversionError(
-                    "PDF içinden metin çıkarılamadı (dosya boş veya yalnızca taranmış olabilir)"
+                    "PDF içinden metin çıkarılamadı (dosya boş veya yalnızca taranmış olabilir); "
+                    "taranmış PDF için OCR motorunu deneyin: --engine tesseract"
                 )
             return ConversionOutcome(produced=destination, message="pdftotext ile düz metin")
 

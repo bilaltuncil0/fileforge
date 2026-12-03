@@ -110,6 +110,18 @@ def convert(
         bool,
         typer.Option("--zip", help="Çoklu çıktıyı ZIP arşivi olarak paketle."),
     ] = False,
+    engines: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--engine",
+            "-e",
+            metavar="MOTOR",
+            help=(
+                "Rotayı yalnızca bu motorla sınırlandırır (tekrar edilebilir); "
+                "taranmış PDF/görsel için: --engine tesseract"
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Tek dosyayı veya bir klasördeki tüm desteklenen dosyaları dönüştürür."""
     target = normalize_format(target)
@@ -122,6 +134,7 @@ def convert(
 
     registry = build_default_registry()
     service = ConversionService(Router(registry))
+    engine_filter = [item.strip() for item in engines or [] if item.strip()] or None
 
     def _run(
         item: Path,
@@ -138,6 +151,7 @@ def convert(
             package_multi=package_multi,
             output_stem=output_stem,
             multi_output_prefix=multi_output_prefix,
+            engines=engine_filter,
         )
 
     if source_path.is_dir():

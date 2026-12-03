@@ -28,9 +28,10 @@ class GraphAdapter:
         pairs: list[tuple[str, str, Fidelity]],
         *,
         available: bool = True,
+        engine: str | None = None,
     ) -> None:
         self.name = name
-        self.engine = name
+        self.engine = engine or name
         self._pairs = pairs
         self._available = available
 
@@ -187,3 +188,49 @@ def test_real_registry_route_examples() -> None:
     assert pandoc_chain.chain[0] == "md"
     assert pandoc_chain.chain[-1] == "pdf"
     assert len(pandoc_chain.steps) >= 2
+
+
+def test_only_engines_prefers_forced_adapter() -> None:
+    router = _router(
+        GraphAdapter("poppler", [("pdf", "txt", Fidelity.LOSSY)]),
+        GraphAdapter("tesseract", [("pdf", "txt", Fidelity.BEST_EFFORT)]),
+    )
+    assert router.find_route("pdf", "txt").pair.engine == "poppler"
+    forced = router.find_route("pdf", "txt", only_engines=["tesseract"])
+    assert forced.pair.engine == "tesseract"
+    assert forced.fidelity is Fidelity.BEST_EFFORT
+
+
+def test_only_engines_matches_motor_binary_name() -> None:
+    router = _router(
+        GraphAdapter(
+            "libreoffice",
+            [("docx", "pdf", Fidelity.HIGH)],
+            engine="soffice",
+        )
+    )
+    assert router.find_route("docx", "pdf", only_engines=["soffice"]).pair.engine == "libreoffice"
+
+
+def test_only_engines_restricts_chained_route() -> None:
+    router = _router(
+        GraphAdapter("first", [("a", "b", Fidelity.HIGH)]),
+        GraphAdapter("second", [("b", "c", Fidelity.HIGH)]),
+    )
+    with pytest.raises(UnsupportedFormatError):
+        router.find_route("a", "c", only_engines=["first"])
+    assert router.find_route("a", "c").chain == ["a", "b", "c"]
+
+
+def test_only_engines_missing_binary_reports_missing_engine() -> None:
+    router = _router(
+        GraphAdapter("tesseract", [("png", "txt", Fidelity.BEST_EFFORT)], available=False)
+    )
+    with pytest.raises(MissingEngineError):
+        router.find_route("png", "txt", only_engines=["tesseract"])
+
+
+def test_empty_engine_filter_is_ignored() -> None:
+    router = _router(GraphAdapter("only", [("a", "b", Fidelity.HIGH)]))
+    assert router.find_route("a", "b", only_engines=[]).pair.engine == "only"
+    assert router.find_route("a", "b", only_engines=["  "]).pair.engine == "only"

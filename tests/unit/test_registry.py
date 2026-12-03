@@ -76,12 +76,30 @@ def test_router_missing_engine_raises() -> None:
 def test_default_registry_contains_phase2_engines() -> None:
     registry = build_default_registry()
     names = {adapter.name for adapter in registry.adapters}
-    assert names == {"pillow", "libreoffice", "poppler", "ffmpeg", "pandoc"}
+    assert names == {"pillow", "libreoffice", "poppler", "ffmpeg", "pandoc", "tesseract"}
     pairs = registry.all_pairs()
     assert any(p.source == "png" and p.target == "jpg" for p in pairs)
     assert any(p.source == "docx" and p.target == "pdf" for p in pairs)
     assert any(p.source == "pdf" and p.target == "txt" for p in pairs)
     assert any(p.source == "mp4" and p.target == "mp3" for p in pairs)
     assert any(p.source == "md" and p.target == "docx" for p in pairs)
+    assert any(p.source == "png" and p.target == "txt" for p in pairs)
+    assert any(p.source == "pdf" and p.target == "md" for p in pairs)
     statuses = registry.engine_statuses()
     assert {s.adapter for s in statuses} == names
+
+
+def test_ocr_pair_can_be_forced_and_default_pdf_txt_stays_poppler() -> None:
+    router = Router(build_default_registry())
+    default = router.find_route("pdf", "txt", require_available=False)
+    assert default.pair.engine == "poppler"
+
+    ocr = router.find_route("pdf", "txt", require_available=False, only_engines=["tesseract"])
+    assert ocr.pair.engine == "tesseract"
+    assert ocr.fidelity is Fidelity.BEST_EFFORT
+
+
+def test_engine_filter_without_matching_route_raises() -> None:
+    router = Router(build_default_registry())
+    with pytest.raises(UnsupportedFormatError):
+        router.find_route("png", "jpg", require_available=False, only_engines=["pandoc"])

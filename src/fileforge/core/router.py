@@ -12,7 +12,9 @@ Breadth-First Search. Kural:
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from fileforge.core.exceptions import MissingEngineError, UnsupportedFormatError
 from fileforge.core.models import (
@@ -24,9 +26,27 @@ from fileforge.core.models import (
 )
 from fileforge.core.registry import AdapterRegistry
 
+if TYPE_CHECKING:
+    from fileforge.adapters.base import ConverterAdapter
+
 _RANK_TO_FIDELITY: dict[int, Fidelity] = {
     rank: fidelity for fidelity, rank in FIDELITY_RANK.items()
 }
+
+
+def _adapter_keys(adapter: ConverterAdapter) -> set[str]:
+    """Adaptörün kayıt adı ve motor ikili adı için küçük harfli arama anahtarları."""
+    keys = {adapter.name.strip().lower(), adapter.engine.strip().lower()}
+    return {key for key in keys if key}
+
+
+def _engine_filter(engines: Sequence[str] | None) -> frozenset[str] | None:
+    """İsteğe bağlı motor filtresini küçük harfli kümeye çevirir; boşsa ``None``."""
+    if engines is None:
+        return None
+    names = {str(item).strip().lower() for item in engines}
+    cleaned = frozenset(name for name in names if name)
+    return cleaned or None
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,10 +63,17 @@ class Router:
         self._registry = registry
 
     # ------------------------------------------------------------------ graph
-    def _adjacency(self, *, require_available: bool) -> dict[str, list[_Edge]]:
+    def _adjacency(
+        self,
+        *,
+        require_available: bool,
+        only_engines: frozenset[str] | None = None,
+    ) -> dict[str, list[_Edge]]:
         adjacency: dict[str, list[_Edge]] = {}
         for adapter in self._registry.adapters:
             if require_available and not adapter.is_available():
+                continue
+            if only_engines is not None and _adapter_keys(adapter).isdisjoint(only_engines):
                 continue
             for pair in adapter.supported_pairs():
                 adjacency.setdefault(pair.source, []).append(
@@ -69,9 +96,15 @@ class Router:
             )
         return adjacency
 
-    def _reachable(self, source: str, *, require_available: bool) -> dict[str, Route]:
+    def _reachable(
+        self,
+        source: str,
+        *,
+        require_available: bool,
+        only_engines: frozenset[str] | None = None,
+    ) -> dict[str, Route]:
         """Tek BFS geçişiyle ``source``'tan ulaşılan her format için en iyi rota."""
-        adjacency = self._adjacency(require_available=require_available)
+        adjacency = self._adjacency(require_available=require_available, only_engines=only_engines)
         if source not in adjacency:
             return {}
 
@@ -111,21 +144,35 @@ class Router:
         return routes
 
     # ----------------------------------------------------------------- public
-    def find_route(self, source: str, target: str, *, require_available: bool = True) -> Route:
+    def find_route(
+        self,
+        source: str,
+        target: str,
+        *,
+        require_available: bool = True,
+        only_engines: Sequence[str] | None = None,
+    ) -> Route:
         """``source -> target`` için en iyi rotayı döndürür.
 
         ``require_available`` doğruysa önce yalnızca kurulu motorlarla rota
         aranır. Kurulu rota yok ama grafikte rota varsa ``MissingEngineError``,
         hiç rota yoksa ``UnsupportedFormatError`` yükseltilir.
+
+        ``only_engines`` verilirse grafik yalnızca o motorların kenarlarıyla
+        sınırlandırılır (örn. taranmış PDF için ``["tesseract"]``).
         """
-        full = self._reachable(source, require_available=False)
+        wanted = _engine_filter(only_engines)
+        full = self._reachable(source, require_available=False, only_engines=wanted)
         if target not in full:
-            raise UnsupportedFormatError(f"Desteklenen dönüşüm rotası yok: {source} -> {target}")
+            hint = f" (yalnızca {', '.join(sorted(wanted))} motoruyla)" if wanted else ""
+            raise UnsupportedFormatError(
+                f"Desteklenen dönüşüm rotası yok: {source} -> {target}{hint}"
+            )
 
         if not require_available:
             return full[target]
 
-        available = self._reachable(source, require_available=True)
+        available = self._reachable(source, require_available=True, only_engines=wanted)
         if target in available:
             return available[target]
 

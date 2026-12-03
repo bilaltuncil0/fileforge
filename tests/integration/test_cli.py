@@ -77,6 +77,57 @@ def test_formats_lists_fidelity() -> None:
     assert "Toplam" in result.output
 
 
+def test_doctor_lists_ocr_engine() -> None:
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 0
+    assert "tesseract" in result.output
+    assert "sudo apt install tesseract-ocr" in result.output
+
+
+def test_formats_lists_ocr_pairs() -> None:
+    result = runner.invoke(app, ["formats"])
+    assert result.exit_code == 0
+    rows = [line for line in result.output.splitlines() if "tesseract" in line]
+    assert any(" png " in f" {row} " and " txt " in f" {row} " for row in rows)
+    assert any(" pdf " in f" {row} " and " md " in f" {row} " for row in rows)
+
+
+def test_convert_engine_option_restricts_route(tmp_path: Path) -> None:
+    source = _make_png(tmp_path / "kaynak.png")
+    destination = tmp_path / "cikti.jpg"
+    result = runner.invoke(
+        app,
+        ["convert", str(source), "--to", "jpg", "-o", str(destination), "--engine", "pillow"],
+    )
+    assert result.exit_code == 0, result.output
+    assert "motor=pillow" in result.output
+
+
+def test_convert_unknown_engine_reports_missing_route(tmp_path: Path) -> None:
+    source = _make_png(tmp_path / "kaynak.png")
+    result = runner.invoke(
+        app,
+        ["convert", str(source), "--to", "jpg", "-o", str(tmp_path / "c.jpg"), "-e", "yokmotor"],
+    )
+    assert result.exit_code == 1
+    assert "Desteklenen dönüşüm rotası yok" in result.output
+    assert "yokmotor" in result.output
+
+
+@pytest.mark.skipif(shutil.which("tesseract") is None, reason="Tesseract kurulu değil")
+def test_convert_ocr_engine_reports_missing_when_binary_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _make_png(tmp_path / "kaynak.png")
+    monkeypatch.setattr("fileforge.adapters.tesseract_ocr.shutil.which", lambda _name: None)
+    result = runner.invoke(
+        app,
+        ["convert", str(source), "--to", "txt", "-o", str(tmp_path / "m.txt"), "-e", "tesseract"],
+    )
+    assert result.exit_code == 1
+    assert "kurulu değil" in result.output
+
+
 def test_convert_single_png_to_jpg(tmp_path: Path) -> None:
     source = _make_png(tmp_path / "kaynak.png")
     destination = tmp_path / "cikti.jpg"

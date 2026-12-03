@@ -28,7 +28,9 @@ from fileforge.core.exceptions import (
 DEFAULT_TIMEOUT = 120.0
 _MAX_CAPTURE_BYTES = 64 * 1024
 _READ_CHUNK_BYTES = 4096
-_SAFE_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "LD_LIBRARY_PATH")
+# Tesseract dil verimini (/usr/share/tesseract-ocr) standart dışı kurulumlarda
+# bulabilmesi için TESSDATA_PREFIX bilinçli olarak aktarılır.
+_SAFE_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "LD_LIBRARY_PATH", "TESSDATA_PREFIX")
 
 
 def _resolve_executable(executable: str) -> str:

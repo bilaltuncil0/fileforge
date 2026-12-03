@@ -18,7 +18,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            poppler-utils ffmpeg pandoc
+            poppler-utils ffmpeg pandoc tesseract-ocr tesseract-ocr-eng
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
